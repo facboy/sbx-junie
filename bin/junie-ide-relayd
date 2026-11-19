@@ -233,9 +233,10 @@ TOOL_LIST_MARKER = "Available tools: "
 # where that name lands. The values are parameter names, or dotted names for a
 # nested one; `paths` is a list, and every member is checked.
 #
-# A tool not named here is not path-gated. `test_relayd.py` fails when a tool
-# whose schema has a path-like parameter is missing from this table, so a tool a
-# later IDE build adds stops the suite rather than the gate.
+# A tool not named here is not path-gated on any parameter of its own. It is still
+# gated on `PROJECT_PARAM` below. `test_relayd.py` fails when a tool whose schema
+# has a path-like parameter is missing from this table, so a tool a later IDE
+# build adds stops the suite rather than the gate.
 TOOL_PATH_ARGS = {
     "read_file": ("file_path",),
     "create_new_file": ("pathInProject",),
@@ -258,6 +259,13 @@ TOOL_PATH_ARGS = {
     "get_notebook_state": ("file_path",),
     "git_status": ("repositoryPathRelativeToProject",),
 }
+# The argument a call names the project it addresses in. The IDE's built-in MCP
+# server is one process for every project that IDE has open, not one per project,
+# so this argument is what selects the project a call reaches, and the other path
+# arguments are resolved against it. It is gated like any other path: a call
+# naming another open project reaches that project's files with every relative
+# argument resolved there, which the digest's root does not describe.
+PROJECT_PARAM = "projectPath"
 # `apply_patch` declares only `projectPath` and carries its real targets in a
 # body, so it is gated by `patch_paths` instead of by the table above.
 PATCH_TOOL = "apply_patch"
@@ -1181,6 +1189,11 @@ def refused_path(params, tool, root):
     string, so that string is parsed and the target's own path parameter checked:
     the first word cannot say which path the call will touch.
 
+    `PROJECT_PARAM` is checked first, for every tool: the server this call reaches
+    serves every project the IDE has open, so that argument is what selects the
+    project, and a relative path argument is resolved against it rather than
+    against `root`.
+
     Every refusal is fail-closed. A value in a path position that is neither a
     string nor a list of them names a path this filter cannot resolve, which is
     refused rather than forwarded.
@@ -1192,6 +1205,11 @@ def refused_path(params, tool, root):
         return None
     names = TOOL_PATH_ARGS.get(tool)
     if tool == DISPATCHER_TOOL:
+        # The dispatcher's own `projectPath` is checked too, since it is the one
+        # its arguments would be read against.
+        refusal = refused_project(arguments, root)
+        if refusal is not None:
+            return refusal
         target, parsed = dispatcher_call(arguments.get("command"))
         if target is None:
             return None
@@ -1201,18 +1219,53 @@ def refused_path(params, tool, root):
             return refused_patch({"name": target, "arguments": parsed}, target, root)
         names = TOOL_PATH_ARGS.get(target)
         arguments = parsed
-        if names is None:
-            return None
+    refusal = refused_project(arguments, root)
+    if refusal is not None:
+        return refusal
     if names is None:
         return None
+    project = project_of(arguments, root)
     for name in names:
         for value in path_arguments(arguments, name):
             if not isinstance(value, str):
                 return (-32602, "Argument '%s' is not a path this relay can resolve"
                         % name)
-            if escapes(value, root):
+            if escapes(value, root if os.path.isabs(value) else project):
                 return (-32602, "Argument '%s' resolves outside the project" % name)
     return None
+
+
+def refused_project(arguments, root):
+    """The refusal a call naming a project outside `root` carries, or None.
+
+    The IDE's built-in MCP server is one process for every project that IDE has
+    open, so `projectPath` is what selects the project a call reaches: the other
+    path arguments are resolved against it, and one naming another open project
+    reaches that project's files. The selector is therefore resolved here like any
+    other path, before the parameters it governs are read.
+    """
+    for value in path_arguments(arguments, PROJECT_PARAM):
+        if not isinstance(value, str):
+            return (-32602, "Argument '%s' is not a path this relay can resolve"
+                    % PROJECT_PARAM)
+        if escapes(value, root):
+            return (-32602, "Argument '%s' resolves outside the project"
+                    % PROJECT_PARAM)
+    return None
+
+
+def project_of(arguments, root):
+    """The project a call addresses, resolved: its `projectPath`, else `root`.
+
+    A relative `projectPath` resolves against `root`, as the IDE resolves it, and
+    one that is absent names `root`. Either is resolved already, so the caller
+    has it only after `refused_project` has found it inside `root`.
+    """
+    base = os.path.realpath(root)
+    value = arguments.get(PROJECT_PARAM)
+    if not isinstance(value, str):
+        return base
+    return os.path.realpath(value if os.path.isabs(value) else os.path.join(base, value))
 
 
 def dispatcher_call(command):
@@ -1315,6 +1368,9 @@ def refused_patch(params, tool, root):
     arguments = params.get("arguments")
     if not isinstance(arguments, dict):
         return None
+    refusal = refused_project(arguments, root)
+    if refusal is not None:
+        return refusal
     body = patch_body(arguments)
     if body is None:
         return None
@@ -1323,8 +1379,9 @@ def refused_patch(params, tool, root):
         return (-32602, PATCH_UNREADABLE)
     # One escaping target refuses the whole call, as one withheld member refuses a
     # batch: a patch has no way to drop a file and keep the rest.
+    project = project_of(arguments, root)
     for path in paths:
-        if escapes(path, root):
+        if escapes(path, root if os.path.isabs(path) else project):
             return (-32602, "Patch target '%s' resolves outside the project" % path)
     return None
 
@@ -2023,9 +2080,9 @@ def relay_mcp(conn, instances_dir, digest, allow_state):
         return
     upstream.settimeout(IDLE_TIMEOUT)
     conn.settimeout(IDLE_TIMEOUT)
-    # The project the digest resolves to is what a tool's path arguments are
-    # resolved against. It is the IDE's own project, so it is the root the IDE's
-    # containment check means, but resolved here rather than there.
+    # The project the digest resolves to is the root a call's paths are held to.
+    # It is the sandbox's own project, resolved here rather than in the IDE, and a
+    # call naming another project that IDE has open is refused against it.
     splice_mcp(conn, upstream, allow_state.patterns,
                project_for_digest(instances_dir, digest))
 

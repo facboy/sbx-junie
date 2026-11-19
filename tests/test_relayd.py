@@ -911,6 +911,94 @@ class PathGateTest(unittest.TestCase):
         self.assertEqual(session.forwarded(), raw)
 
 
+class ProjectSelectorGateTest(unittest.TestCase):
+    """A call cannot reach another project the IDE has open.
+
+    The IDE's built-in MCP server is one process for every project that IDE has
+    open, and `projectPath` is what selects among them: the path arguments are
+    resolved against it, so a relative one reaches another project's files while a
+    gate resolving against the digest's project alone sees nothing wrong.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = pathlib.Path(self.tmp.name)
+        self.project = base / "project"
+        (self.project / "src").mkdir(parents=True)
+        (self.project / "src" / "inside.py").write_text("x = 1\n")
+        # A second project the same IDE has open, with a file the sandbox must not
+        # reach: the shape an ungated selector forwards.
+        self.other = base / "other"
+        (self.other / "src").mkdir(parents=True)
+        (self.other / "src" / "secret.py").write_text("host_only = 1\n")
+
+    def session(self):
+        session = SpliceSession(GATE_ALLOW, str(self.project))
+        self.addCleanup(session.close)
+        return session
+
+    def assert_refused(self, session, argument="projectPath"):
+        refusal = session.reply_to_client()
+        self.assertEqual(refusal["error"]["code"], -32602)
+        self.assertIn(argument, refusal["error"]["message"])
+        self.assertTrue(session.ide_is_silent())
+
+    def test_a_foreign_project_with_a_relative_path_is_refused(self):
+        session = self.session()
+        session.send(path_call("read_file", projectPath=str(self.other),
+                               file_path="src/secret.py"))
+        self.assert_refused(session)
+
+    def test_a_foreign_project_is_refused_for_a_listed_path_too(self):
+        session = self.session()
+        session.send(path_call("search_text", projectPath=str(self.other),
+                               paths=["src"], query="host_only"))
+        self.assert_refused(session)
+
+    def test_a_foreign_project_is_refused_with_no_path_argument(self):
+        # A tool that names no path of its own still selects a project.
+        session = self.session()
+        session.send(path_call("get_project_dependencies", projectPath=str(self.other)))
+        self.assert_refused(session)
+
+    def test_a_foreign_project_in_a_dispatcher_call_is_refused(self):
+        session = self.session()
+        session.send(path_call(
+            "execute_tool",
+            command="read_file --projectPath %s --file_path src/secret.py" % self.other))
+        self.assert_refused(session)
+
+    def test_a_foreign_project_on_the_dispatcher_itself_is_refused(self):
+        session = self.session()
+        session.send(path_call("execute_tool", projectPath=str(self.other),
+                               command="read_file --file_path src/inside.py"))
+        self.assert_refused(session)
+
+    def test_an_own_project_with_a_relative_path_is_forwarded(self):
+        session = self.session()
+        raw = session.send(path_call("read_file", projectPath=str(self.project),
+                                     file_path="src/inside.py"))
+        self.assertEqual(session.forwarded(), raw)
+
+    def test_a_call_naming_no_project_is_forwarded(self):
+        session = self.session()
+        raw = session.send(path_call("read_file", file_path="src/inside.py"))
+        self.assertEqual(session.forwarded(), raw)
+
+    def test_a_project_escaping_by_traversal_is_refused(self):
+        session = self.session()
+        session.send(path_call("read_file", projectPath="../other",
+                               file_path="src/secret.py"))
+        self.assert_refused(session)
+
+    def test_a_non_string_project_is_refused(self):
+        session = self.session()
+        session.send(path_call("read_file", projectPath={"nested": "value"},
+                               file_path="src/inside.py"))
+        self.assert_refused(session)
+
+
 class PatchGateTest(unittest.TestCase):
     """A patch whose body names a path outside the project never reaches the IDE.
 
@@ -1001,6 +1089,23 @@ class PatchGateTest(unittest.TestCase):
         # answers an empty patch itself.
         session = self.session()
         raw = session.send(path_call("apply_patch", input="*** Begin Patch\n*** End Patch"))
+        self.assertEqual(session.forwarded(), raw)
+
+    def test_a_patch_against_another_open_project_is_refused(self):
+        # The body's targets are relative, so they resolve against the project the
+        # call names: another one the IDE has open is a host write.
+        other = self.project.parent / "other"
+        (other / "src").mkdir(parents=True)
+        body = "*** Begin Patch\n*** Add File: src/new.py\n+x = 1\n*** End Patch"
+        session = self.session()
+        session.send(path_call("apply_patch", projectPath=str(other), input=body))
+        self.assertIn("projectPath", self.assert_refused(session)["error"]["message"])
+
+    def test_a_patch_against_its_own_project_is_forwarded(self):
+        body = "*** Begin Patch\n*** Add File: src/new.py\n+x = 1\n*** End Patch"
+        session = self.session()
+        raw = session.send(path_call("apply_patch", projectPath=str(self.project),
+                                     input=body))
         self.assertEqual(session.forwarded(), raw)
 
 
@@ -1111,8 +1216,9 @@ PATH_TOOL_SURFACE = {
     "git_status": {"repositoryPathRelativeToProject"},
 }
 # `apply_patch` carries its targets in a body, so it is gated by `patch_paths`.
-# Every other tool on the surface names no path but `projectPath`, which is the
-# project itself and needs no check.
+# These tools name no path but `projectPath`, which the gate checks on every call
+# whatever tool it names: the IDE's MCP server serves every project that IDE has
+# open, so that argument is what selects the project a call reaches.
 BODY_GATED_TOOLS = {"apply_patch"}
 PROJECT_PATH_ONLY = {
     "execute_tool", "cancel_sql_query", "create_database_connection",

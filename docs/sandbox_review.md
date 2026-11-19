@@ -382,6 +382,25 @@ in the project still works, so `node_modules/.bin` keeps working. `DEFAULT_ALLOW
 the RPC route. `tests/test_relayd.py` covers each shape, asserts the IDE is sent nothing on a
 refusal, and fails when a tool whose schema has a path-like parameter is missing from the table.
 
+#### The project selector — fixed
+
+The MCP port is not per project. This review measured it as per project and was wrong: `mcp-port`
+answered `64562` for two different project digests, so one server serves every project the IDE has
+open, and `projectPath` is what selects among them. That argument was deliberately not gated —
+`PROJECT_PATH_ONLY` called it "the project itself and needs no check" — so it was the one way out
+the table left, and the shape below reached another open project with the gate in force:
+
+```console
+read_file  projectPath=/home/chrisng/git/coffee-cards  file_path=src/main.py
+  → forwarded: the gate resolved src/main.py against the sandbox's own project, found it inside
+```
+
+`projectPath` is now `PROJECT_PARAM`, checked for every tool whatever the table says, and the
+tool's own relative arguments are resolved against the project the call names rather than against
+the digest's root. A foreign project is refused with `-32602` naming `projectPath`, the IDE is sent
+nothing, and `apply_patch` is gated the same way because its relative body targets follow the same
+selector. Absolute arguments that leave the digest's project are refused as before.
+
 ### 12. The overlay fallback is not verified before use — fixed, not observed
 
 `merge_overlay` treats a failed overlay as harmless: "the merged directory is then empty and
@@ -429,10 +448,12 @@ check whose failure mode is silent.
 - **`relay-secrets` is not mounted into the sandbox.** Reading it through a project symlink was
   finding 11, so the mount is one of two things that keep finding 4 from being exploitable; the
   path gate is the other.
-- **130 tests pass** under `python3 -B -m unittest discover -s tests`, and the allowlist table
+- **154 tests pass** under `python3 -B -m unittest discover -s tests`, and the allowlist table
   covers batch, notification, chunked, dispatcher and unparseable shapes, the path gate covers each
-  tool shape and escape shape, the RPC allowlist covers forwarded and refused methods, and a
-  coverage test fails when a path-bearing tool is missing from the gate's table.
+  tool shape and escape shape, the project selector covers a foreign project with a relative path,
+  with a listed path, with no path at all, and through the dispatcher and a patch body, the RPC
+  allowlist covers forwarded and refused methods, and a coverage test fails when a path-bearing tool
+  is missing from the gate's table.
 
 ## Priority
 

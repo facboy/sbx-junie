@@ -688,6 +688,14 @@ names rather than on its first word. `tests/test_relayd.py` drives each shape, i
 the IDE is sent nothing on a refusal, and fails when a tool whose schema has a path-like
 parameter is missing from the table.
 
+The gate is not complete without the project selector. The IDE's built-in MCP server is one process
+for every project the IDE has open — the same port answered two different project digests — so
+`projectPath` is the project a call reaches, and the table left it out as "the project itself and
+needs no check". A call naming another open project with a relative `file_path` was resolved against
+the sandbox's own project, seen to be inside, and forwarded, which read the other project's file.
+`PROJECT_PARAM` is checked for every tool, the call's own relative arguments resolve against the
+project it names, and an absent `projectPath` still means the digest's project.
+
 ### Priority for this pass
 
 1. ~~The refusal written into an open stream~~ — done; it waits for the terminator.

@@ -341,6 +341,11 @@ the sandbox can write — so `run_notebook_cell`, `execute_code_on_kernel`, `int
 without executing anything, which is the reach `apply_patch` already has. A build belongs in the
 sandbox's own Docker engine, which the kit's base image carries, rather than on the host.
 
+That server is one process for every project the IDE has open, not one per project, so a call names
+the project it addresses in `projectPath`. The daemon checks that argument on every call and resolves
+the call's own paths against it, so another project open in the same IDE is refused rather than
+reached: see [the path gate](kit/README.md#the-path-gate).
+
 Edit the list in a config file rather than in the unit's `ExecStart`, at
 `${XDG_CONFIG_HOME:-~/.config}/junie-sbx/relayd.toml` — the same root `setup-junie-sbx.sh` puts its
 read-only view and per-project state under. It is TOML — the stdlib `tomllib` reads it, so the

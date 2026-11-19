@@ -118,7 +118,9 @@ then published unchanged, which is what the CLI falls back to.
 ### The IDE's built-in MCP server
 
 The plugin also serves the IDE's own MCP tools, on a port of its choosing, and hands that port to the
-CLI over the RPC above. The CLI then dials `http://localhost:<port>/stream` itself — its own
+CLI over the RPC above. That server is one process for every project the IDE has open, not one per
+project: the same port answered for two different project digests, and a call names the project it
+addresses in `projectPath`. The CLI then dials `http://localhost:<port>/stream` itself — its own
 loopback, where nothing listens — so that server reports as failed and Junie raises an MCP setup
 notice. The same relay carries it:
 
@@ -208,6 +210,12 @@ argument itself, on the host, which is the only process that resolves it the way
   a file and keep the rest. A body the parser cannot read is refused rather than forwarded.
 - `execute_tool` names its target in its own argument, so the command is parsed and the target's
   path parameter checked: a first-word check cannot say which path the call will touch.
+- The IDE's built-in MCP server is one process for every project that IDE has open, not one per
+  project, so `projectPath` is what selects the project a call reaches and it is checked on every
+  call, whatever tool names it. A call naming another open project is refused, and a tool's own path
+  arguments are resolved against the project the call names rather than against the digest's root:
+  a relative one is the same file to the IDE and a different one to a gate that used the digest
+  alone.
 - A call naming a path this filter cannot resolve — a number, an object, a patch body that will not
   parse — is refused rather than forwarded, and so is a call arriving in a shape the schema does not
   describe. A digest that resolves to no project relays nothing anyway, so the gate is skipped
