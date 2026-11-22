@@ -6,11 +6,32 @@
 # sandbox's user is this one either way, so its home is the fallback.
 home="${HOME:-/home/agent}"
 
-mkdir -p "${home}/.local/share/"
-/usr/bin/ln -s "${USER_HOME}/.local/share/junie" "${home}/.local/share/"
+mkdir -p "${home}/.local/share/" "${home}/.local/bin/"
 
-mkdir -p "${home}/.local/bin/"
-/usr/bin/ln -sf "${USER_HOME}/.local/bin/junie" "${home}/.local/bin/"
+if [ -d /usr/local/share/junie-sbx ]; then
+	for src in /usr/local/share/junie-sbx/*; do
+		[ -f "$src" ] || continue
+		target="${home}/.local/bin/${src##*/}"
+		if [ ! -e "$target" ] || [ ! "$target" -ef "$src" ]; then
+			/usr/bin/ln -sf "$src" "$target"
+		fi
+	done
+fi
+
+if [ -n "${USER_HOME:-}" ] && [ -e "${USER_HOME}/.local/share/junie" ]; then
+	/usr/bin/ln -sfn "${USER_HOME}/.local/share/junie" "${home}/.local/share/junie"
+fi
+
+if [ -n "${USER_HOME:-}" ] && [ -e "${USER_HOME}/.local/bin/junie" ]; then
+	/usr/bin/ln -sf "${USER_HOME}/.local/bin/junie" "${home}/.local/bin/junie"
+fi
+
+if [ -n "${GEMINI_HOME:-}" ] && [ -d "${GEMINI_HOME}" ]; then
+	if [ -d "${home}/.gemini" ] && [ ! -L "${home}/.gemini" ]; then
+		rm -rf "${home}/.gemini"
+	fi
+	/usr/bin/ln -sfn "${GEMINI_HOME}" "${home}/.gemini"
+fi
 
 # Junie's instances do not follow JUNIE_HOME -- the CLI resolves them from
 # user.home/.junie/instances -- so ~/.junie is a real directory the relay fills,
@@ -18,7 +39,12 @@ mkdir -p "${home}/.local/bin/"
 if [ -n "${JUNIE_HOME:-}" ]; then
 	mkdir -p "${home}/.junie"
 	for name in AGENTS.md docs tools; do
-		/usr/bin/ln -sfn "${JUNIE_HOME}/${name}" "${home}/.junie/"
+		[ -e "${JUNIE_HOME}/${name}" ] && /usr/bin/ln -sfn "${JUNIE_HOME}/${name}" "${home}/.junie/"
+	done
+elif [ -n "${GEMINI_HOME:-}" ]; then
+	mkdir -p "${home}/.junie"
+	for name in AGENTS.md docs tools; do
+		[ -e "${GEMINI_HOME}/${name}" ] && /usr/bin/ln -sfn "${GEMINI_HOME}/${name}" "${home}/.junie/"
 	done
 fi
 
@@ -53,7 +79,10 @@ fi
 # Each tree is linked only when its switch left it on: the switches come from
 # the project's `.junie/sbx.toml`, and a tree left off is not mounted, so its
 # host path is absent here and the test below would skip it anyway.
-if [ "${JUNIE_SBX_UV:-1}" = 1 ]; then
+if [ -n "${USER_HOME:-}" ]; then
+	link_bin "${USER_HOME}/.local/bin/agy"
+fi
+if [ "${JUNIE_SBX_UV:-1}" = 1 ] && [ -n "${USER_HOME:-}" ]; then
 	link_bin "${USER_HOME}/.local/bin/uv"
 	link_bin "${USER_HOME}/.local/bin/uvx"
 fi

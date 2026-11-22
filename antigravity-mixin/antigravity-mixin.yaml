@@ -1,0 +1,175 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Google Antigravity (mixin)
+description: Google's agy terminal coding agent, run from the host install with host IDE MCP relay.
+version: "1.0.0"
+
+provides: ["antigravity"]
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Google sign-in and account hosts: agy's browser OAuth flow.
+          - accounts.google.com
+          - oauth2.googleapis.com
+          - www.googleapis.com
+          - lh3.googleusercontent.com
+          # Model and platform backends. generativelanguage is also the
+          # credential's inject domain below.
+          - aicode.googleapis.com
+          - cloudcode-pa.googleapis.com
+          - daily-cloudcode-pa.googleapis.com
+          - generativelanguage.googleapis.com
+          # Antigravity's product hosts and feature-flag service.
+          # AGY_CLI_DISABLE_AUTO_UPDATE=1 seals runtime self-updates, so the
+          # auto-updater and release buckets are absent.
+          - antigravity.google
+          - antigravity.google.com
+          - antigravity-unleash.goog
+          - play.googleapis.com
+          - safebrowsing.googleapis.com
+          - www.gstatic.com
+          # Reaches the host `junie-ide-relayd` daemon on its fixed loopback port.
+          - localhost:27183
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Gemini API key for Antigravity's headless API-key mode
+    config:
+      service: google
+      phase: runtime
+      apiKey:
+        name: GEMINI_API_KEY
+        proxyManaged: true
+        inject:
+          - domain: generativelanguage.googleapis.com
+            header: x-goog-api-key
+            format: "%s"
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - command:
+            - sh
+            - /usr/local/share/junie-sbx/junie-init.sh
+          user: agent
+          env:
+            - USER_HOME
+            - JUNIE_HOME
+            - GEMINI_HOME
+            - JUNIE_SBX_UV
+            - JUNIE_SBX_PNPM
+            - PNPM_HOME
+            - JUNIE_PNPM_STORE
+            - JUNIE_PNPM_CACHE
+          description: Link host agy install, uv, fnm/node, and pnpm into ~/.local/bin and configure .npmrc
+
+        - command:
+            - python3
+            - -c
+            - |
+              import json, os
+              cfg = os.path.expanduser("~/.gemini/antigravity-cli/settings.json")
+              os.makedirs(os.path.dirname(cfg), exist_ok=True)
+              try:
+                  with open(cfg) as f:
+                      data = json.load(f)
+                  if not isinstance(data, dict):
+                      data = {}
+              except Exception:
+                  data = {}
+              if os.environ.get("SBX_CRED_GOOGLE_MODE", "none") == "apikey":
+                  data["modelProvider"] = "gemini"
+              else:
+                  data.pop("modelProvider", None)
+              tmp = cfg + ".tmp"
+              with open(tmp, "w") as f:
+                  json.dump(data, f, indent=2)
+                  f.write("\n")
+              os.replace(tmp, cfg)
+          user: agent
+          env:
+            - SBX_CRED_GOOGLE_MODE
+          description: Select Gemini API-key mode only when a Google credential is available
+
+        - command:
+            - python3
+            - -c
+            - |
+              import json, os
+              url = os.environ.get("MCP_GATEWAY_URL", "")
+              if not url:
+                  raise SystemExit(0)
+              token = os.environ.get("MCP_SENTINEL_TOKEN_NAME", "")
+              cfg = os.path.expanduser("~/.gemini/config/mcp_config.json")
+              os.makedirs(os.path.dirname(cfg), exist_ok=True)
+              try:
+                  with open(cfg) as f:
+                      data = json.load(f)
+                  if not isinstance(data, dict):
+                      data = {}
+              except Exception:
+                  data = {}
+              servers = data.get("mcpServers")
+              if not isinstance(servers, dict):
+                  servers = {}
+                  data["mcpServers"] = servers
+              servers["mcp-gateway"] = {
+                  "serverUrl": url,
+                  "headers": {"Authorization": "Bearer %s" % token},
+              }
+              tmp = cfg + ".tmp"
+              with open(tmp, "w") as f:
+                  json.dump(data, f, indent=2)
+                  f.write("\n")
+              os.replace(tmp, cfg)
+          user: agent
+          env:
+            - MCP_GATEWAY_URL
+            - MCP_SENTINEL_TOKEN_NAME
+          description: Register the sandbox MCP gateway in Antigravity's user configuration
+
+        - command:
+            - sh
+            - /usr/local/share/junie-sbx/junie-ide-relay.sh
+          user: agent
+          env:
+            - JUNIE_HOME
+            - GEMINI_HOME
+            - JUNIE_IDE_RELAY_SECRET
+            - JUNIE_IDE_INSTANCES_DIR
+            - JUNIE_IDE_HOST_DIR
+            - JUNIE_IDE_HOST
+            - JUNIE_IDE_RELAY_PORT
+            - JUNIE_IDE_RELAY_PORT_SPAN
+            - JUNIE_IDE_ENDPOINT
+            - JUNIE_IDE_PROJECT
+            - JUNIE_IDE_PAIR_DIR
+            - JUNIE_IDE_MCP_CONFIG
+          description: Relay this sandbox's host IDE built-in MCP server into ~/.gemini/config/mcp_config.json
+
+        - command:
+            - setsid
+            - -f
+            - sh
+            - /usr/local/share/junie-sbx/junie-ide-relay.sh
+            - --watch
+          user: agent
+          env:
+            - JUNIE_HOME
+            - GEMINI_HOME
+            - JUNIE_IDE_RELAY_SECRET
+            - JUNIE_IDE_INSTANCES_DIR
+            - JUNIE_IDE_HOST_DIR
+            - JUNIE_IDE_HOST
+            - JUNIE_IDE_RELAY_PORT
+            - JUNIE_IDE_RELAY_PORT_SPAN
+            - JUNIE_IDE_ENDPOINT
+            - JUNIE_IDE_PROJECT
+            - JUNIE_IDE_PAIR_DIR
+            - JUNIE_IDE_WATCH_INTERVAL
+            - JUNIE_IDE_MCP_CONFIG
+          description: Watch for host IDEs opened later and update Antigravity's MCP configuration

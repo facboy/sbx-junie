@@ -1,0 +1,244 @@
+"""Tests for Sandbox Kit v3 mixins, shared scripts, and Antigravity relay sync."""
+import json
+import os
+import pathlib
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+KIT_BIN = ROOT / "kit" / "files" / "home" / ".local" / "bin"
+
+
+def free_loopback_port():
+    """Reserve and release an unused TCP port on IPv4 loopback."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+    finally:
+        sock.close()
+
+
+class SharedMixinScriptsTest(unittest.TestCase):
+    """Mixin payload scripts stay identical to the canonical copies in `kit/`."""
+
+    def test_junie_mixin_scripts_match_kit_bin(self):
+        mixin_bin = ROOT / "junie-mixin" / "files" / "home" / ".local" / "bin"
+        for name in (
+            "junie-init.sh",
+            "junie-ide-relay.sh",
+            "junie-ide-relay-endpoint.py",
+            "junie-tty-filter.sh",
+            "junie-tty-filter.py",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual((mixin_bin / name).read_bytes(), (KIT_BIN / name).read_bytes())
+
+    def test_antigravity_mixin_scripts_match_kit_bin(self):
+        mixin_bin = ROOT / "antigravity-mixin" / "files" / "home" / ".local" / "bin"
+        for name in ("junie-init.sh", "junie-ide-relay.sh", "junie-ide-relay-endpoint.py"):
+            with self.subTest(name=name):
+                self.assertEqual((mixin_bin / name).read_bytes(), (KIT_BIN / name).read_bytes())
+
+
+class StubRelayDaemon:
+    """Minimal TCP server answering `health` and `mcp-port` preambles."""
+
+    def __init__(self, mcp_port):
+        self.mcp_port = mcp_port
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.port = self.sock.getsockname()[1]
+        self._stop = False
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        while not self._stop:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                break
+            try:
+                line = conn.makefile("r", encoding="utf-8", errors="replace").readline().strip()
+                parts = line.split()
+                if parts == ["JUNIE-RELAY", "1", "health"]:
+                    conn.sendall(b"JUNIE-RELAY 1 ok 4\n")
+                elif len(parts) >= 3 and parts[:3] == ["JUNIE-RELAY", "1", "mcp-port"]:
+                    conn.sendall(("JUNIE-RELAY 1 mcp-port %s\n" % self.mcp_port).encode())
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    def close(self):
+        self._stop = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2)
+
+
+class AntigravityMcpRelaySyncTest(unittest.TestCase):
+    """`junie-ide-relay.sh` mirrors the host IDE MCP port into `mcp_config.json`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = pathlib.Path(self.tmp.name)
+        self.project = base / "project"
+        self.project.mkdir()
+        self.host_dir = base / "host-instances"
+        self.host_dir.mkdir()
+        (self.host_dir / "1234.json").write_text(
+            json.dumps({"project_path": str(self.project), "port": 12345, "rpc_token": "tok"})
+        )
+        self.instances_dir = base / "sandbox-instances"
+        self.junie_home = base / "junie-home"
+        self.gemini_home = base / "gemini-home"
+        self.mcp_config = self.gemini_home / "config" / "mcp_config.json"
+        self.mcp_config.parent.mkdir(parents=True)
+        self.mcp_config.write_text(
+            json.dumps({"mcpServers": {"mcp-gateway": {"serverUrl": "http://127.0.0.1:9000"}}})
+        )
+        self.pair_dir = base / "pair"
+        self.pair_dir.mkdir()
+
+        self.addCleanup(self._kill_recorded_endpoints)
+        self.daemon = StubRelayDaemon(str(free_loopback_port()))
+        self.addCleanup(self.daemon.close)
+
+    def _kill_recorded_endpoints(self):
+        records_dir = self.junie_home / "ide-relay"
+        if not records_dir.is_dir():
+            return
+        for rec in records_dir.iterdir():
+            if not rec.is_file():
+                continue
+            parts = rec.read_text().split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                try:
+                    os.kill(int(parts[1]), signal.SIGTERM)
+                except OSError:
+                    pass
+
+    def run_relay(self):
+        env = dict(os.environ)
+        env.update({
+            "JUNIE_HOME": str(self.junie_home),
+            "GEMINI_HOME": str(self.gemini_home),
+            "JUNIE_IDE_INSTANCES_DIR": str(self.instances_dir),
+            "JUNIE_IDE_HOST_DIR": str(self.host_dir),
+            "JUNIE_IDE_HOST": "127.0.0.1",
+            "JUNIE_IDE_RELAY_PORT": str(self.daemon.port),
+            "JUNIE_IDE_ENDPOINT": str(KIT_BIN / "junie-ide-relay-endpoint.py"),
+            "JUNIE_IDE_PROJECT": str(self.project),
+            "JUNIE_IDE_PAIR_DIR": str(self.pair_dir),
+            "JUNIE_IDE_MCP_CONFIG": str(self.mcp_config),
+            "JUNIE_IDE_RELAY_SECRET": "testsecret",
+        })
+        return subprocess.run(
+            ["sh", str(KIT_BIN / "junie-ide-relay.sh")],
+            cwd=self.project,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def read_servers(self):
+        return json.loads(self.mcp_config.read_text())["mcpServers"]
+
+    def test_registers_updates_and_clears_jetbrains_ide_preserving_gateway(self):
+        port1 = int(self.daemon.mcp_port)
+        done = self.run_relay()
+        self.assertEqual(0, done.returncode, done.stderr)
+        servers = self.read_servers()
+        self.assertEqual(servers["mcp-gateway"], {"serverUrl": "http://127.0.0.1:9000"})
+        self.assertEqual(
+            servers["jetbrains-ide"], {"serverUrl": "http://localhost:%d/stream" % port1}
+        )
+
+        port2 = free_loopback_port()
+        self.daemon.mcp_port = str(port2)
+        done2 = self.run_relay()
+        self.assertEqual(0, done2.returncode, done2.stderr)
+        servers2 = self.read_servers()
+        self.assertEqual(servers2["mcp-gateway"], {"serverUrl": "http://127.0.0.1:9000"})
+        self.assertEqual(
+            servers2["jetbrains-ide"], {"serverUrl": "http://localhost:%d/stream" % port2}
+        )
+
+        self.daemon.mcp_port = "none"
+        done3 = self.run_relay()
+        self.assertEqual(0, done3.returncode, done3.stderr)
+        servers3 = self.read_servers()
+        self.assertEqual(servers3["mcp-gateway"], {"serverUrl": "http://127.0.0.1:9000"})
+        self.assertNotIn("jetbrains-ide", servers3)
+
+    def test_clears_stale_jetbrains_ide_when_daemon_is_down(self):
+        port1 = int(self.daemon.mcp_port)
+        self.assertEqual(0, self.run_relay().returncode)
+        self.assertEqual(
+            self.read_servers()["jetbrains-ide"],
+            {"serverUrl": "http://localhost:%d/stream" % port1},
+        )
+
+        self.daemon.close()
+        done = self.run_relay()
+        self.assertEqual(0, done.returncode, done.stderr)
+        servers = self.read_servers()
+        self.assertEqual(servers["mcp-gateway"], {"serverUrl": "http://127.0.0.1:9000"})
+        self.assertNotIn("jetbrains-ide", servers)
+
+
+class SetupGeminiBindfsTest(unittest.TestCase):
+    """`setup-junie-sbx.sh` exposes `~/.gemini` read-only when present."""
+
+    def test_mounts_gemini_ro_when_dot_gemini_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            home = base / "home"
+            (home / ".gemini").mkdir(parents=True)
+            config = base / "config"
+            junie_view = config / "junie-sbx" / "junie_ro" / "_junie"
+            junie_view.mkdir(parents=True)
+
+            bindir = base / "bin"
+            bindir.mkdir()
+            log = base / "bindfs.log"
+            mount_stub = bindir / "mount"
+            mount_stub.write_text("#!/bin/sh\nprintf '%s\\n' " + str(junie_view) + "\n")
+            mount_stub.chmod(0o755)
+            bindfs_stub = bindir / "bindfs"
+            bindfs_stub.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$BINDFS_LOG"\n')
+            bindfs_stub.chmod(0o755)
+
+            env = {
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(config),
+                "PATH": "%s:/usr/bin:/bin" % bindir,
+                "BINDFS_LOG": str(log),
+                "JUNIE_SBX_KEEP_SSH_AGENT": "1",
+                "JUNIE_SBX_NO_CLIPBOARD": "1",
+            }
+            done = subprocess.run(
+                ["bash", str(ROOT / "setup-junie-sbx.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(0, done.returncode, done.stderr)
+            calls = log.read_text()
+            self.assertIn("-r --no-allow-other --resolve-symlinks", calls)
+            self.assertIn(str(home / ".gemini"), calls)
+            self.assertIn(str(config / "junie-sbx" / "gemini_ro" / "_gemini"), calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

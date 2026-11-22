@@ -1,37 +1,30 @@
-# junie
+# kit (Playwright Shell workload)
 
-A standalone sandbox kit for [Junie](https://junie.jetbrains.com/), the AI coding agent by JetBrains.
-This fork runs Junie from the host's own install rather than installing one into the sandbox, so the
-base image is left plain and the kit takes on the wiring: the spec's `permissions`, `credentials`,
-and `environment`, and the sandbox half of the IDE relay. The CLI itself comes from the host mount,
-which `junie-init.sh` links into the agent's home at startup; the mount is the root README's job.
+A Sandbox Kit v3 (`schemaVersion: "3"`, `kind: workload`) base environment for host-mounted coding agents such as [Junie](../junie-mixin) and [Google Antigravity](../antigravity-mixin).
 
-## Prerequisites
+Rather than baking an agent binary into the image, this workload provides the shared runtime environment:
 
-- A [Junie](https://junie.jetbrains.com/) account and API key (or an API key from a supported LLM provider for BYOK).
-- Environment variables like `JUNIE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, or
-  `OPENROUTER_API_KEY` exported on your host.
+- `docker/sandbox-templates:shell-docker` (standard sandbox toolchain plus an in-sandbox Docker engine via `com.docker.sandbox/dockerd@1` and `com.docker.sandboxes.start-docker="true"`).
+- System libraries and DRI drivers required by host-mounted Playwright browsers (`chromium`, `firefox`, `webkit`) plus `fonts-dejavu-core` for terminal UI rendering ([`kit.dockerfile`](kit.dockerfile)).
+- `LANG=C.UTF-8`, `LC_ALL=C.UTF-8`, and `PATH="/home/agent/.local/bin:${PATH}"`.
+- `/usr/local/bin/sbx-entrypoint`, which dispatches on `SBX_AGENT` (`junie`, `antigravity`/`agy`, or `bash`/`sh`) or falls back to whichever host CLI `junie-init.sh` linked.
 
-## Choosing a key
-
-Junie is LLM-agnostic. You can provide your `JUNIE_API_KEY` or use Bring Your Own Key (BYOK) from providers like
-Anthropic, OpenAI, Google, xAI, or OpenRouter.
-
-To use Junie with your **JetBrains AI subscription** in a headless environment (like Docker Sandbox), it is recommended
-to use a `JUNIE_API_KEY`. You can generate one at [junie.jetbrains.com/cli](https://junie.jetbrains.com/cli).
-
-The kit is configured to use the sandbox proxy for secure authentication. Secrets stay on the host and are injected by
-the proxy on outbound requests.
+The declarations live in [`kit.yaml`](kit.yaml) and the companion recipe in [`kit.dockerfile`](kit.dockerfile).
 
 ## Usage
 
-This fork is run through the root scripts — `setup-junie-sbx.sh` once, then `junie-sbx.sh` per
-project; see the [root README](../README.md#run). The kit directory is what `junie-sbx.sh` passes to
-`sbx`.
+Run via [`../junie-sbx.sh`](../junie-sbx.sh), which prepares host mounts and overlays and composes `./kit` with either [`../junie-mixin`](../junie-mixin) or [`../antigravity-mixin`](../antigravity-mixin):
 
-Upstream's kit is the other way in: `docker.io/sbx/junie-kit`, or
-`git+https://github.com/docker/sbx-kits-contrib.git#dir=junie`. Both install Junie into their own
-image, and so lack the host-install model and the IDE relay below.
+```console
+~/git/sbx-junie/junie-sbx.sh                # Junie (default)
+~/git/sbx-junie/junie-sbx.sh --agent agy    # Antigravity
+```
+
+To build the workload image locally:
+
+```console
+./build-image.sh
+```
 
 ## Relay architecture
 
@@ -39,7 +32,7 @@ Junie reaches an IDE through `~/.junie/instances/*.json` — a file JetBrains AI
 holding the project it has open and the loopback port it listens on. Junie ships inside that plugin
 rather than as one of its own, and the CLI resolves it by marketplace ID 26104, so the IDE's plugin
 list holds nothing named "Junie". The CLI then dials `127.0.0.1:<port>`, which inside a sandbox is
-the sandbox's own loopback where no IDE runs, so the kit bridges the two with a pair of relays.
+the sandbox's own loopback where no IDE runs, so the mixins bridge the two with a pair of relays.
 
 That directory does not follow `JUNIE_HOME`: the CLI resolves it from the `junie.instances.dir`
 system property if set, and otherwise from `user.home` (a JVM property, not `$HOME`), never from
@@ -50,7 +43,8 @@ override. Set that variable — don't move `JUNIE_HOME` — to relocate the file
 - **On the host**, `bin/junie-ide-relayd` — at the root of this repo, since nothing in it ships
   inside the kit — listens on one fixed loopback port (`27183`) and splices each incoming connection
   to the IDE that the connection names.
-- **In the sandbox**, `junie-ide-relay.sh` runs at every sandbox start. It opens a loopback
+- **In the sandbox**, `junie-ide-relay.sh` runs at every sandbox start from `/usr/local/share/junie-sbx/`
+  (and is also linked into `/home/agent/.local/bin/` by `junie-init.sh`). It opens a loopback
   endpoint for the project the sandbox holds, forwards it to that one host port, and writes an
   instance file naming the endpoint's port and pid — Junie only accepts an endpoint whose pid is a
   live process in the sandbox. A second copy runs as a watcher and repeats that pass, so an IDE you
@@ -65,13 +59,8 @@ project's digest and the secret `junie-sbx.sh` provisioned for that project, and
 answers by resolving that digest against the host's instance files — after checking the secret
 against the project the digest resolves to. The IDE's own ephemeral port is therefore never dialled
 from the sandbox and never appears in the allowlist — the relay only ever dials the daemon's fixed
-port. That is what `localhost:27183` in `permissions.network.allow` grants, and an IDE that
-restarts on a new port keeps working because the daemon re-resolves the port on every connection.
-
-It is not the only host port the sandbox reaches. The runtime grants the host's model server at
-`11434` as well, so a pinned `ollama` provider can answer, and that grant is not this kit's: any
-process in the sandbox can dial it. Both ports are fixed, so the surface is two named ports rather
-than every host port, and `localhost:27183` in `permissions.network.allow` names only one of them.
+port. That is what `localhost:27183` in `network-policy@1` grants, and an IDE that restarts on a new
+port keeps working because the daemon re-resolves the port on every connection.
 
 Loopback is shared with every other local process, so the port alone is no boundary: the secret is,
 and it is per project. A connection naming another project's digest — including another sandbox's —
@@ -135,6 +124,11 @@ notice. The same relay carries it:
   `--mcp` so its preamble names the server rather than the RPC. The endpoint owns the port outright,
   on `127.0.0.1` and `::1` alike: `localhost` resolves to the IPv6 loopback first, and a listener on
   one family alone leaves every connection waiting on a refused attempt on the other.
+- For Antigravity (`antigravity-mixin`), whenever an active MCP mirror port is running (and `GEMINI_HOME`,
+  `~/.gemini`, or `JUNIE_IDE_MCP_CONFIG` is present), `junie-ide-relay.sh` registers or updates
+  `mcpServers.jetbrains-ide` (`{"serverUrl": "http://localhost:<port>/stream"}`) in
+  `mcp_config.json` while preserving other servers such as `mcp-gateway`, and removes the entry when
+  no IDE/daemon is running.
 - The IDE picks a new port when it restarts, so a pass that finds a different one kills the endpoint
   holding the old port before binding the new. A pass answering `none` or `gone` frees the mirror
   for the same reason — the port is the IDE's, and nothing will use it again — while `unknown` keeps
@@ -183,7 +177,7 @@ notice. The same relay carries it:
   `${XDG_CONFIG_HOME:-~/.config}/junie-sbx/relayd.toml` — one host-wide file, since the daemon
   serves every sandbox — written as `allow_tools = ["apply_patch", "get_*"]`. The daemon needs no
   dependency beyond `python3`, and an absent file leaves the built-in list in force. `--config PATH`
-  and `$JUNIE_IDE_RELAYD_CONFIG` point elsewhere, `--allow-tool NAME` (exact, or a name ending in
+  and `$JUNIE_IDE_RELAYD_CONFIG` point somewhere else, `--allow-tool NAME` (exact, or a name ending in
   `*`) overrides the file, and `--no-tool-filter` relays unfiltered. `SIGHUP` re-reads it, so a
   change needs no restart; see [the host steps](../README.md#connecting-to-an-ide-on-the-host).
 
@@ -260,112 +254,45 @@ Starting the daemon, running the sandbox, and checking `/ide` are in the
 
 ## How auth works
 
-The kit's `credentials` list declares an `apiKey` entry per provider, for `junie.jetbrains.com`, `api.anthropic.com`,
-`api.openai.com`, `generativelanguage.googleapis.com`, `api.x.ai`, and `openrouter.ai`. This tells the proxy to inject
-the correct authentication headers (e.g., `Authorization: Bearer %s`, `x-api-key: %s`, or `x-goog-api-key: %s`) on
-outbound requests.
+Auth is declared in each agent mixin ([`../junie-mixin`](../junie-mixin) and
+[`../antigravity-mixin`](../antigravity-mixin)) using `com.docker.sandbox/credential@1`
+with `apiKey.proxyManaged: true`, so credentials stay on the host and are injected by the
+sandbox proxy on outbound requests:
 
-Each credential sets `apiKey.proxyManaged: true` to ensure it's handled securely by the proxy.
+- **`junie-mixin`** declares optional `apiKey` credentials for `junie.jetbrains.com`, `api.anthropic.com`,
+  `api.openai.com`, `generativelanguage.googleapis.com`, `api.x.ai`, and `openrouter.ai`.
+- **`antigravity-mixin`** declares an optional `google` credential (`GEMINI_API_KEY` injected into
+  `generativelanguage.googleapis.com`) and falls back to Antigravity's OAuth flow when unbound.
 
-`permissions.network.allow` lists no install hosts at all — `github.com`,
-`raw.githubusercontent.com`, and `release-assets.githubusercontent.com` are absent. Nothing installs
-Junie in the sandbox: the CLI is the host's own, and the spec sets `JUNIE_SKIP_UPDATE_CHECK=1`, which
-stops that binary from fetching and staging a newer build at runtime. The browsers' libraries are
-in the image rather than fetched at run time, so they add no host here either
-([Base image](#base-image)). `junie.jetbrains.com` stays in the allowlist regardless, because it
-is also the `junie` credential's inject domain above.
-
-That list is this kit's addition to what sbx already allows, not the whole outbound surface. sbx
-carries an allow-set of its own — the image it boots and any kit it pulls come from registries no
-`permissions.network.allow` here names — and its policy preset contributes more;
-`permissions.network.allow` opens what the kit needs on top of both rather than replacing either.
-The surface in force is the union minus any deny, and `sbx policy ls` reports it.
-`sbx policy init deny-all` is the posture where this list is the whole surface, which is the one
-the upstream kits are written for.
-
-Junie's own multi-channel switching (`junie --eap`, `--nightly`, `--experimental`) is outside this kit's supported
-surface: it fetches and installs another channel's build on demand, and that build's hosts are not part of this
-allowlist.
-
-`localhost:27183` is in the allowlist for [the relay](#relay-architecture), not
-for auth: the proxy classifies a dial to `host.docker.internal:<port>` as `localhost:<port>`, so that entry is
-what lets the sandbox-side relay reach `junie-ide-relayd` on the host. It names the daemon's fixed port, not the
-IDE's. It is also not the only host port reachable: the runtime grants `11434` for the pinned
-`ollama` provider, which no entry here names.
-
-### Anthropic: API key only, no Claude subscription
-
-Junie's bring-your-own-key mode takes provider **API keys** — the CLI's
-own flag is `--anthropic-api-key sk-...` — and has no Claude subscription
-(OAuth) login. So the kit declares only an `apiKey` credential for
-`anthropic`, and a host whose only Anthropic credential is a subscription
-login has nothing usable here: the API-key sentinel would reach Anthropic
-unswapped and every model call would 401. Bind an API key instead
-(`echo "$ANTHROPIC_API_KEY" | sbx secret set anthropic`), use a
-`JUNIE_API_KEY` from junie.jetbrains.com, or pick one of the other
-providers the kit declares.
-
-Do not authenticate from inside the sandbox: a credential written into
-the container defeats `proxyManaged: true`, since from there it is
-readable by the agent and by anything the agent runs. Keep credentials
-host-side.
+`network-policy@1` in each mixin lists no install hosts at all — `github.com`,
+`raw.githubusercontent.com`, `release-assets.githubusercontent.com`, and the Antigravity
+auto-updater bucket are absent. Nothing installs the agent in the sandbox: the CLI comes
+from the host mount, and `JUNIE_SKIP_UPDATE_CHECK=1` / `AGY_CLI_DISABLE_AUTO_UPDATE=1`
+stop runtime self-update checks.
 
 ## Base image
 
-A `kind: sandbox` kit *is* the whole environment, so it names the image the sandbox boots from. This
-fork builds `docker.io/facboy/junie-sbx` from the [`Dockerfile`](Dockerfile) beside this spec, on top of
-`docker/sandbox-templates:shell-docker`: the standard sandbox toolchain plus a Docker engine, and no
-Junie in it. The engine is the sandbox's own, inside its VM — a sandbox has no path to the host's
-daemon — and the derived image keeps the base's `com.docker.sandboxes.start-docker=true`, which is
-what asks the runtime to start it. The CLI comes from the host instead — the root scripts mount
-`~/.local/bin` and `~/.local/share/junie` read-only, and `junie-init.sh` symlinks them into
-`/home/agent` at startup so the `junie` entrypoint resolves. It takes that home from `$HOME`
-and falls back to `/home/agent`, since a startup hook can run without one.
+In Sandbox Kit v3, a `kind: workload` kit's layers *are* the sandbox's root filesystem, and
+each `kind: mixin` overlays its scripts and `ENV` on top. [`kit.dockerfile`](kit.dockerfile)
+builds on `docker/sandbox-templates:shell-docker` (Docker Engine via `dockerd@1` /
+`com.docker.sandboxes.start-docker="true"`), installs Playwright's browser shared libraries
+and `fonts-dejavu-core`, and sets `/usr/local/bin/sbx-entrypoint` so the same base workload
+can boot `junie`, `agy --dangerously-skip-permissions`, or `bash -l` depending on `SBX_AGENT`
+and which host CLI is linked.
 
-[`../build-image.sh`](../build-image.sh) is the build, tagged with the name this spec's
-`sandbox.image` gives: an image under another tag is one the sandbox never boots.
+The CLI binaries themselves are never baked into the image — `junie-sbx.sh` mounts
+`~/.local/bin` (and `~/.local/share/junie` for Junie) read-only, and `junie-init.sh`
+links them into `/home/agent/.local/bin` at startup. Updating `junie` or `agy` on the host
+takes effect immediately on the next run without rebuilding any image.
 
-Junie is not installed into the image, and neither is a browser: both come from the host, so the
-vendor install script never runs and the kit's egress allowlist can name no install host. What the
-image does carry is the libraries the host's browsers link — no template has them, and a mount cannot
-supply what loads by path rather than by soname ([Browser libraries](../README.md#browser-libraries)).
-Those libraries are installed at image build time from Playwright's own dependency list, so they add
-no host to the runtime allowlist either. The engine adds none, since nothing here installs through it
-at create time. `fonts-dejavu-core` is installed beside that list: the base ships no fonts, and the
-resolver's own set leaves `monospace` resolving to a font without the box-drawing glyphs the TUI
-draws ([Browser libraries](../README.md#browser-libraries)).
-
-`JUNIE_SKIP_UPDATE_CHECK=1`, set by the spec's `environment`, seals the installed binary's own
-runtime auto-update check. Without it the shim polls for and stages a newer build of the channel it
-is on, independent of anything this kit's egress policy allows.
-
-`LANG` and `LC_ALL` pin `C.UTF-8` because the image ships only `C`, `C.utf8` and `POSIX`: a host's
-`en_US.UTF-8` resolves back to ASCII in here, and the JVM reads the console charset from the locale
-rather than from `file.encoding`. Unset, every non-ASCII character the TUI writes comes out as `?`.
-
-The last startup hook installs a wrapper over `~/.local/bin/junie` that runs the CLI on a PTY of its
-own and hands it whole input sequences only. The CLI reads a sequence with a 10 ms per-byte budget,
-so one the PTY splits leaves its tail inserted into the prompt as typed text — `;20;8M` from a hover
-report, `13u` from Enter, since the kitty keyboard protocol encodes every key as a sequence. The
-wrapper holds each sequence until it ends and writes it in one piece — a started sequence waits
-250 ms, a bare Escape only 50 ms — and rewrites `ESC[?1003h` to `ESC[?1002h`. The terminal treats
-tracking modes 1000, 1002 and 1003 as one setting, so that drops the report per mouse movement —
-the stream behind most of those fragments, and 6628 dispatches that found no handler in 14 minutes
-of hovering — while press, release and drag reports keep arriving.
-The `ESC[?1003l` the CLI sends on exit passes through unchanged, and so turns tracking off
-altogether rather than leaving 1002 on.
-With no terminal on stdin the wrapper skips the PTY and execs the CLI, since nothing can fragment
-its input there and a PTY whose stdin has ended cannot be closed. The CLI's exit status passes
-through in both paths, and a signalled CLI kills the wrapper with the same signal.
-Output for the terminal is queued and written by a thread of its own, so a terminal that stops
-draining cannot stop keystrokes reaching the CLI; a terminal that goes away ends the session
-instead of leaving the wrapper waiting on it.
-`docs/fragmented-input-sequence.md` has the trace. Removing that hook, and
-`files/home/.local/bin/junie-tty-filter.{sh,py}`, restores the plain CLI.
+For Junie, the last startup hook in `junie-mixin` installs a wrapper over `~/.local/bin/junie`
+that runs the CLI on a PTY of its own and hands it whole input sequences only (see
+`../docs/fragmented-input-sequence.md`).
 
 ## Cleanup
 
-Inside the sandbox, `junie-ide-relay.sh` leaves the endpoints and the instance files it wrote there
-and in `/home/agent/.junie/instances`. Both go with the sandbox; to undo them in a sandbox you are
-keeping, remove the `ide-relay/` directory under Junie Home and the `instances/*.json` files whose
-names match the digests listed there.
+Inside the sandbox, `junie-ide-relay.sh` leaves endpoints and instance files under
+`JUNIE_HOME/ide-relay/` and `/home/agent/.junie/instances`, and (when Antigravity state is
+present) a `jetbrains-ide` entry in `mcp_config.json`. Removing the per-project state
+directory under `${XDG_CONFIG_HOME:-~/.config}/junie-sbx/sbx-state/` clears `_junie/`,
+`_gemini/`, and `overlays/`.

@@ -1,24 +1,21 @@
 # sbx-junie
 
-My fork(ish) of https://github.com/docker/sbx-kits-contrib/tree/main/junie
+My fork(ish) of https://github.com/docker/sbx-kits-contrib/tree/main/junie using **Sandbox Kit v3** (`schemaVersion: "3"`).
 
-Uses your user junie install, allows connection to IDE running on the host. The kit is `kit/`,
-described in [`kit/README.md`](kit/README.md); this file is the host side, and how to drive both.
+Uses your host `junie` or Google Antigravity (`agy`) install without baking agent CLIs into the base image, shares host `uv`/`pnpm`/`fnm`/Playwright caches via overlays, and bridges open JetBrains IDEs (including their built-in MCP server) into the sandbox.
 
-The kit builds your browsers' libraries into its image: the sandbox boots this fork's own
-`docker.io/facboy/junie-sbx`, built from [`kit/Dockerfile`](kit/Dockerfile) on top of
-`docker/sandbox-templates:shell-docker` — the standard toolchain plus a Docker engine for the
-sandbox's own VM. The CLI comes from the host mount, as do the browsers themselves; the image
-carries what they link ([Browser libraries](#browser-libraries)).
+The repository is split into three v3 kits:
+
+- [`kit/`](kit/README.md) (`kind: workload`) — the shared Playwright-enabled base workload built from [`kit/kit.dockerfile`](kit/kit.dockerfile) on top of `docker/sandbox-templates:shell-docker`, carrying browser system libraries, `fonts-dejavu-core`, an in-sandbox Docker engine (`dockerd@1`), and `/usr/local/bin/sbx-entrypoint`.
+- [`junie-mixin/`](junie-mixin/README.md) (`kind: mixin`) — overlays the helper scripts, `JUNIE_SKIP_UPDATE_CHECK=1`, Junie credentials/network policy, IDE relay hooks, and the Junie PTY input-sequence filter onto `kit/` or any other v3 base workload.
+- [`antigravity-mixin/`](antigravity-mixin/README.md) (`kind: mixin`) — overlays the helper scripts, `AGY_CLI_DISABLE_AUTO_UPDATE=1`, `BROWSER=xdg-open`, Google/Antigravity credentials/network policy, Gemini/MCP gateway hooks, and the IDE MCP relay onto `kit/` or any other v3 base workload.
 
 ## Prerequisites
 
-- Junie on the host, at `~/.local/bin/junie` — the sandbox runs that binary rather than installing
-  one of its own.
-- `sbx`, and `bindfs` for the read-only view of `~/.junie`.
-- `python3` for both relay halves; the daemon reads its config with the stdlib `tomllib`, so 3.11 is
-  its floor.
-- An API key: `JUNIE_API_KEY`, or a BYOK key from a provider `kit/spec.yaml` declares.
+- `junie` on the host at `~/.local/bin/junie` and/or Antigravity `agy` at `~/.local/bin/agy` — the sandbox runs those host binaries rather than installing or updating its own.
+- `sbx`, and `bindfs` for the read-only views of `~/.junie` and `~/.gemini`.
+- `python3` for both relay halves and Antigravity's config hooks; the daemon reads its config with the stdlib `tomllib`, so 3.11 is its floor.
+- An API key (`JUNIE_API_KEY`, `GEMINI_API_KEY`, or another BYOK provider key declared in [`junie-mixin/junie-mixin.yaml`](junie-mixin/junie-mixin.yaml)), or Antigravity's host Google OAuth token (`~/.gemini/antigravity-cli/antigravity-oauth-token`).
 
 ## Setup
 
@@ -29,10 +26,11 @@ Run once, from this directory:
 ```
 
 It exposes `~/.junie` as a read-only bindfs view under
-`${XDG_CONFIG_HOME:-~/.config}/junie-sbx/junie_ro/_junie`, so the sandbox can take the host's Junie
-home as a workspace without write access. Re-running it is a no-op. A host without `bindfs` stops
-here with a message naming it, before anything is created; `junie-sbx.sh` refuses an empty view, so
-an unfinished setup is reported rather than mounted.
+`${XDG_CONFIG_HOME:-~/.config}/junie-sbx/junie_ro/_junie` and, when `~/.gemini` exists on the host,
+exposes `~/.gemini` as a read-only bindfs view under
+`${XDG_CONFIG_HOME:-~/.config}/junie-sbx/gemini_ro/_gemini`. Re-running it is a no-op. A host without
+`bindfs` stops here with a message naming it, before anything is created; `junie-sbx.sh` refuses
+an empty view, so an unfinished setup is reported rather than mounted.
 
 It also turns SSH agent forwarding off. The setting is daemon-level, so a kit cannot refuse it:
 the runtime forwards your agent into every sandbox it starts, and the v2 spec has no `sshAgent`
@@ -60,17 +58,19 @@ recorded after the first run is picked up by the next. Only the sessions `~/.jun
 maps to this project are linked: the view holds every project's transcripts, so linking all of them
 would put another project's history in this sandbox.
 
-## Building the image
+## Building the base image
 
 ```console
 ./build-image.sh
 ```
 
-It builds [`kit/Dockerfile`](kit/Dockerfile) into `docker.io/facboy/junie-sbx:latest`, the tag
-`kit/spec.yaml` boots from. `IMAGE=me/junie-sbx:test` tags it otherwise, and any argument reaches
-`docker build` — `./build-image.sh --no-cache` after a base bump, or
-`--build-arg PLAYWRIGHT_VERSION=<release>` to move the pinned release, which the Dockerfile's `ARG`
-names.
+It builds [`kit/kit.yaml`](kit/kit.yaml) (and its companion [`kit/kit.dockerfile`](kit/kit.dockerfile))
+via `docker buildx build` into `docker.io/facboy/junie-sbx:latest`. `IMAGE=me/junie-sbx:test` tags
+it otherwise, and any argument reaches `docker buildx build` — `./build-image.sh --no-cache` after a
+base bump, or `--build-arg PLAYWRIGHT_VERSION=<release>` to move the pinned release.
+
+Local `sbx run ./kit --kit ./junie-mixin` builds source-form v3 kits on demand when pointed at
+directories, so updating `junie` or `agy` on the host never requires rebuilding the base image.
 
 ## Run
 
@@ -78,25 +78,39 @@ With the project the sandbox should hold as the current directory:
 
 ```console
 cd ~/git/some-project
-~/git/sbx-junie/junie-sbx.sh
+~/git/sbx-junie/junie-sbx.sh                # Junie (default)
+~/git/sbx-junie/junie-sbx.sh --agent agy    # Google Antigravity
 ```
+
+Options and environment overrides:
+
+- `--agent <junie|antigravity|agy>` (or `JUNIE_SBX_AGENT`) — selects which agent mixin to compose
+  (`junie-mixin` or `antigravity-mixin`) and sets `SBX_AGENT` for the entrypoint dispatcher.
+- `--base-kit <kit>` (or `JUNIE_SBX_BASE_KIT`) — composes the chosen mixin onto any v3 base workload
+  instead of `~/git/sbx-junie/kit` (for example `docker/sbx-kit-shell:1.0.4`).
 
 The script assumes this repo is cloned at `~/git/sbx-junie`, and takes the current directory as the
 sandbox's project — the directory itself is the writable workspace mount, and its name and the
-digest of its path name the per-project state directory. It runs the CLI with the provider
-`ollama` and the model `deepseek-v4.1-flash:cloud`, the model being pinned only for that provider.
-`JUNIE_SBX_PROVIDER` and `JUNIE_SBX_MODEL` override either, and `JUNIE_SBX_PROVIDER=` passes no
-provider at all, which is how the kit's credentials — a `JUNIE_API_KEY`, or a BYOK key the proxy
-injects — get used instead of a local Ollama. `JUNIE_SBX_MODEL=` likewise passes no model.
+digest of its path name the per-project state directory.
+
+- For **Junie** (default), it runs the CLI with `--provider ollama --model deepseek-v4.1-flash:cloud`.
+  `JUNIE_SBX_PROVIDER` and `JUNIE_SBX_MODEL` override either, and `JUNIE_SBX_PROVIDER=` passes no
+  provider at all, which is how the kit's credentials — a `JUNIE_API_KEY`, or a BYOK key the proxy
+  injects — get used instead of a local Ollama. `JUNIE_SBX_MODEL=` likewise passes no model.
+- For **Antigravity** (`--agent agy`), no default `--provider` or `--model` is pinned unless
+  `JUNIE_SBX_PROVIDER` / `JUNIE_SBX_MODEL` are set. Each project gets a writable `_gemini/` home
+  under `sbx-state/<name>-<digest>/_gemini` (passed via `GEMINI_HOME` and `ANTIGRAVITY_GEMINI_DIR`),
+  linking `AGENTS.md`, `docs/`, and `tools/` from `~/.junie` plus `AGENTS.md`, `GEMINI.md`,
+  `antigravity-oauth-token`, `installation_id`, `skills/`, `rules/`, `plugins/`, and `hooks/`
+  read-only from `~/.gemini`, and seeding `antigravity-cli/settings.json` and
+  `config/mcp_config.json` on first run.
 
 The host paths it passes:
 
 - `~/.junie/instances` read-only, which is what tells the sandbox which projects the host has open
   ([Connecting to an IDE on the host](#connecting-to-an-ide-on-the-host)),
-- the read-only view of `~/.junie`, from which `junie-sbx.sh` links `AGENTS.md`, `docs/`, and
-  `tools/` into the Junie home the sandbox writes to, and `junie-init.sh` links the same three
-  inside the sandbox's own `~/.junie`, so a tool reads them at `~/.junie/tools`,
-- `~/.local/share/junie` and `~/.local/bin`, where the host's CLI lives,
+- the read-only view of `~/.junie` (and `~/.gemini` for Antigravity, when present),
+- `~/.local/share/junie` (for Junie) and `~/.local/bin`, where the host's CLIs live,
 - the host's uv and pnpm trees, read-only, and a writable overlay over each cache
   and the pnpm store ([Your uv and pnpm environments](#your-uv-and-pnpm-environments)), each of
   which a project can leave out with a switch.
@@ -104,9 +118,9 @@ The host paths it passes:
 A project adds more of its own through `.junie/sbx.toml`
 ([Mounting more of the host](#mounting-more-of-the-host)).
 
-Auth goes through the sandbox proxy. The credentials the kit declares, and how its allowlist
-composes with the daemon's own policy rather than replacing it, are in
-[`kit/README.md`](kit/README.md#how-auth-works).
+Auth goes through the sandbox proxy. The credentials each mixin declares are described in
+[`kit/README.md`](kit/README.md#how-auth-works), [`junie-mixin/README.md`](junie-mixin/README.md),
+and [`antigravity-mixin/README.md`](antigravity-mixin/README.md).
 
 ## Your uv and pnpm environments
 
@@ -142,7 +156,7 @@ landing in your host cache.
 The sandbox runs the browsers from your Playwright cache, but the libraries they link are not yours to
 supply: the base image carries almost none of them, and `chrome` exits with
 `error while loading shared libraries: libglib-2.0.so.0`. They are installed into the image instead,
-by [`kit/Dockerfile`](kit/Dockerfile), which runs Playwright's own `install-deps` for the pinned
+by [`kit/kit.dockerfile`](kit/kit.dockerfile), which runs Playwright's own `install-deps` for the pinned
 release so the package names follow the distro rather than a list kept by hand.
 
 That covers Chromium, Firefox and WebKit, and brings in what they read at run time rather than link: the
@@ -311,7 +325,10 @@ endpoints failing to connect.
 
 An IDE's own MCP tools ride the same relay: the CLI dials the IDE's built-in MCP port itself, and
 the sandbox-side endpoint binds that port so the dial lands on the relay. That server reports as
-connected rather than failed in `/mcp`, and the startup MCP setup notice goes away. The sandbox relay
+connected rather than failed in `/mcp`, and the startup MCP setup notice goes away. For Antigravity
+(`--agent agy`), `junie-ide-relay.sh` automatically registers or updates the mirror as
+`mcpServers.jetbrains-ide` (`http://localhost:<port>/stream`) in `~/.gemini/config/mcp_config.json`,
+preserving `mcp-gateway` and clearing the entry when no IDE or relay daemon is active. The sandbox relay
 holds a mirror only while the daemon reports the IDE's port, and frees it when the IDE goes away or
 names no built-in server, so a port the IDE gave up is not held open.
 
@@ -419,9 +436,9 @@ Ending the sandbox leaves it running, and it holds only a listening socket.
 Each project gets one directory under `${XDG_CONFIG_HOME:-~/.config}/junie-sbx/sbx-state/`, named
 `<name>-<digest>`: the project directory's own name and the digest of its path, which is the digest
 the relay secret is filed under too. Two checkouts whose directories share a name are two projects,
-and their sessions and caches stay apart. `_junie/` is the Junie home the sandbox writes to, and
-`overlays/` holds the writable uv and pnpm layers. Remove that directory to drop the state for a
-project you have finished with. A directory named for the project alone, from before the digest was
+and their sessions and caches stay apart. `_junie/` (or `_gemini/` for Antigravity) is the agent
+home the sandbox writes to, and `overlays/` holds the writable uv and pnpm layers. Remove that
+directory to drop the state for a project you have finished with. A directory named for the project alone, from before the digest was
 added, is renamed to the new name on the first run that finds it, so its sessions carry over; one
 with an overlay still mounted under it is left where it is, and says so.
 

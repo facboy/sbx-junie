@@ -2,11 +2,56 @@
 
 set -eu
 
-SBX_KIT="${HOME}/git/sbx-junie/kit"
+AGENT="${JUNIE_SBX_AGENT:-junie}"
+SBX_KIT="${JUNIE_SBX_BASE_KIT:-${HOME}/git/sbx-junie/kit}"
+EXTRA_ARGS=()
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--agent)
+			[[ $# -ge 2 ]] || { echo "junie-sbx: --agent requires a value" >&2; exit 1; }
+			AGENT="$2"
+			shift 2
+			;;
+		--agent=*)
+			AGENT="${1#--agent=}"
+			shift
+			;;
+		--base-kit)
+			[[ $# -ge 2 ]] || { echo "junie-sbx: --base-kit requires a value" >&2; exit 1; }
+			SBX_KIT="$2"
+			shift 2
+			;;
+		--base-kit=*)
+			SBX_KIT="${1#--base-kit=}"
+			shift
+			;;
+		--)
+			shift
+			EXTRA_ARGS=("$@")
+			break
+			;;
+		*)
+			echo "junie-sbx: unknown argument: $1" >&2
+			exit 1
+			;;
+	esac
+done
+
+case "${AGENT}" in
+	agy) AGENT="antigravity" ;;
+	junie | antigravity) ;;
+	*)
+		echo "junie-sbx: --agent wants junie or antigravity (or agy), not '${AGENT}'" >&2
+		exit 1
+		;;
+esac
+
+SBX_MIXIN="${HOME}/git/sbx-junie/${AGENT}-mixin"
 
 CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}/junie-sbx"
 SBX_STATE_DIR="${CONFIG_HOME}/sbx-state"
 DOT_JUNIE_RO="${CONFIG_HOME}/junie_ro/_junie"
+DOT_GEMINI_RO="${CONFIG_HOME}/gemini_ro/_gemini"
 JUNIE_SHARE="${HOME}/.local/share/junie"
 
 # Host tool chains. sbx mounts every argument at the host's own path and a
@@ -37,6 +82,7 @@ PROJ_KEY="$(python3 -c 'import hashlib, sys; print(hashlib.md5(sys.argv[1].encod
 # under it would both be unreliable and expose the writable layer to the agent.
 PROJ_DIR="${SBX_STATE_DIR}/${PROJ}-${PROJ_KEY}"
 JUNIE_HOME="${PROJ_DIR}/_junie"
+GEMINI_HOME="${PROJ_DIR}/_gemini"
 OV_ROOT="${PROJ_DIR}/overlays"
 
 # A state directory named for the project alone sits beside the current one when
@@ -307,6 +353,41 @@ init_junie_home() {
 	done
 }
 
+init_gemini_home() {
+	mkdir -p "${GEMINI_HOME}/antigravity-cli" "${GEMINI_HOME}/config"
+
+	local name
+	for name in AGENTS.md docs tools; do
+		if [[ -e "${DOT_JUNIE_RO}/${name}" ]]; then
+			/usr/bin/ln -sfn "${DOT_JUNIE_RO}/${name}" "${GEMINI_HOME}/${name}"
+		fi
+	done
+
+	if [[ -d "${DOT_GEMINI_RO}" ]]; then
+		local top_name cli_name
+		for top_name in AGENTS.md GEMINI.md; do
+			if [[ -e "${DOT_GEMINI_RO}/${top_name}" ]]; then
+				/usr/bin/ln -sfn "${DOT_GEMINI_RO}/${top_name}" "${GEMINI_HOME}/${top_name}"
+			fi
+		done
+		for cli_name in antigravity-oauth-token installation_id skills rules plugins hooks AGENTS.md GEMINI.md; do
+			if [[ -e "${DOT_GEMINI_RO}/antigravity-cli/${cli_name}" ]]; then
+				/usr/bin/ln -sfn "${DOT_GEMINI_RO}/antigravity-cli/${cli_name}" "${GEMINI_HOME}/antigravity-cli/${cli_name}"
+			fi
+		done
+		if [[ ! -e "${GEMINI_HOME}/antigravity-cli/settings.json" &&
+			-f "${DOT_GEMINI_RO}/antigravity-cli/settings.json" ]]; then
+			cp "${DOT_GEMINI_RO}/antigravity-cli/settings.json" "${GEMINI_HOME}/antigravity-cli/settings.json"
+			chmod u+w "${GEMINI_HOME}/antigravity-cli/settings.json"
+		fi
+		if [[ ! -e "${GEMINI_HOME}/config/mcp_config.json" &&
+			-f "${DOT_GEMINI_RO}/config/mcp_config.json" ]]; then
+			cp "${DOT_GEMINI_RO}/config/mcp_config.json" "${GEMINI_HOME}/config/mcp_config.json"
+			chmod u+w "${GEMINI_HOME}/config/mcp_config.json"
+		fi
+	fi
+}
+
 # Whether the host's `index.jsonl` maps `session` to this project. Read from the
 # read-only view, which is the host's own file, and compared on the resolved
 # project path so a session recorded through a symlink still matches.
@@ -409,21 +490,24 @@ overlay_in_force() {
 	esac
 }
 
-# The Junie home links AGENTS.md, docs and tools out of the read-only view
-# `setup-junie-sbx.sh` mounts, and copies its session index. An empty view mounts
-# without complaint and leaves the sandbox with none of them, so an unfinished
-# setup is reported here rather than mounted.
-if [[ -z "$(ls -A "${DOT_JUNIE_RO}" 2> /dev/null)" ]]; then
-	echo "junie-sbx: ${DOT_JUNIE_RO} is empty or missing; run setup-junie-sbx.sh" >&2
-	exit 1
+# Each agent home links instructions and shared host config out of the
+# read-only views `setup-junie-sbx.sh` mounts. An empty view mounts without
+# complaint and leaves the sandbox with none of them, so an unfinished setup
+# is reported here rather than mounted.
+if [[ "${AGENT}" == "junie" ]]; then
+	if [[ -z "$(ls -A "${DOT_JUNIE_RO}" 2> /dev/null)" ]]; then
+		echo "junie-sbx: ${DOT_JUNIE_RO} is empty or missing; run setup-junie-sbx.sh" >&2
+		exit 1
+	fi
+	init_junie_home
+else
+	if [[ -z "$(ls -A "${DOT_JUNIE_RO}" 2> /dev/null)" &&
+		-z "$(ls -A "${DOT_GEMINI_RO}" 2> /dev/null)" ]]; then
+		echo "junie-sbx: ${DOT_JUNIE_RO} and ${DOT_GEMINI_RO} are empty or missing; run setup-junie-sbx.sh" >&2
+		exit 1
+	fi
+	init_gemini_home
 fi
-
-# The home is per-project state this script owns, so it is set up on every run
-# rather than once behind a prompt: the links and the session views are rebuilt
-# idempotently, which also picks up a host session recorded after setup. Nothing
-# here aborts, so a home the host's `~/.junie` cannot fill (it has no `sessions/`
-# until the CLI has run there) still leaves a usable home behind.
-init_junie_home
 
 # Only a tree its switch left on is overlaid and mounted; an off tree is absent
 # from the sandbox entirely, so its cache and store stay the host's alone.
@@ -462,14 +546,29 @@ if [[ "${PNPM_ON}" == 1 ]]; then
 	PW_CACHE_RO="${OVERLAY_RO}"
 fi
 
-MOUNTS=(
-	.
-	"${JUNIE_HOME}"
-	"${HOME}/.junie/instances:ro"
-	"${DOT_JUNIE_RO}:ro"
-	"${JUNIE_SHARE}:ro"
-	"${HOME}/.local/bin:ro"
-)
+if [[ "${AGENT}" == "junie" ]]; then
+	MOUNTS=(
+		.
+		"${JUNIE_HOME}"
+		"${HOME}/.junie/instances:ro"
+		"${DOT_JUNIE_RO}:ro"
+		"${JUNIE_SHARE}:ro"
+		"${HOME}/.local/bin:ro"
+	)
+else
+	MOUNTS=(
+		.
+		"${GEMINI_HOME}"
+		"${HOME}/.junie/instances:ro"
+	)
+	if [[ -n "$(ls -A "${DOT_JUNIE_RO}" 2> /dev/null)" ]]; then
+		MOUNTS+=("${DOT_JUNIE_RO}:ro")
+	fi
+	if [[ -n "$(ls -A "${DOT_GEMINI_RO}" 2> /dev/null)" ]]; then
+		MOUNTS+=("${DOT_GEMINI_RO}:ro")
+	fi
+	MOUNTS+=("${HOME}/.local/bin:ro")
+fi
 
 # sbx rejects a mount whose host path is missing, so the optional host trees are
 # added only when present. The overlays this script creates always exist.
@@ -501,12 +600,21 @@ fi
 # it. The resolved switches themselves always go, so the startup script knows
 # which trees the sandbox was given.
 ENVS=(
-	--env "JUNIE_HOME=${JUNIE_HOME}"
 	--env "USER_HOME=${HOME}"
 	--env "JUNIE_IDE_RELAY_SECRET=${RELAY_SECRET}"
+	--env "JUNIE_IDE_HOST_DIR=${HOME}/.junie/instances"
 	--env "JUNIE_SBX_UV=${UV_ON}"
 	--env "JUNIE_SBX_PNPM=${PNPM_ON}"
+	--env "SBX_AGENT=${AGENT}"
 )
+if [[ "${AGENT}" == "junie" ]]; then
+	ENVS+=(--env "JUNIE_HOME=${JUNIE_HOME}")
+else
+	ENVS+=(
+		--env "GEMINI_HOME=${GEMINI_HOME}"
+		--env "ANTIGRAVITY_GEMINI_DIR=${GEMINI_HOME}"
+	)
+fi
 if [[ "${UV_ON}" == 1 ]]; then
 	ENVS+=(
 		--env "UV_PYTHON_INSTALL_DIR=${USER_UV}/python"
@@ -529,20 +637,33 @@ fi
 # `JUNIE_SBX_PROVIDER=` leaves the provider to the CLI, which is what makes the
 # kit's credentials -- a `JUNIE_API_KEY` or a key the proxy injects -- the ones
 # used.
-PROVIDER="${JUNIE_SBX_PROVIDER-ollama}"
-if [[ -n "${JUNIE_SBX_MODEL+set}" ]]; then
-	MODEL="${JUNIE_SBX_MODEL}"
-elif [[ "${PROVIDER}" == "ollama" ]]; then
-	MODEL="deepseek-v4.1-flash:cloud"
+if [[ "${AGENT}" == "junie" ]]; then
+	PROVIDER="${JUNIE_SBX_PROVIDER-ollama}"
+	if [[ -n "${JUNIE_SBX_MODEL+set}" ]]; then
+		MODEL="${JUNIE_SBX_MODEL}"
+	elif [[ "${PROVIDER}" == "ollama" ]]; then
+		MODEL="deepseek-v4.1-flash:cloud"
+	else
+		MODEL=""
+	fi
 else
-	MODEL=""
+	PROVIDER="${JUNIE_SBX_PROVIDER-}"
+	MODEL="${JUNIE_SBX_MODEL-}"
 fi
-RUN_ARGS=(run)
+RUN_ARGS=(run --kit "${SBX_MIXIN}")
 if [[ -n "${PROVIDER}" ]]; then
 	RUN_ARGS+=(--provider "${PROVIDER}")
 fi
 if [[ -n "${MODEL}" ]]; then
 	RUN_ARGS+=(--model "${MODEL}")
+fi
+
+if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
+	exec sbx "${RUN_ARGS[@]}" \
+	    "${ENVS[@]}" \
+	    "${SBX_KIT}" \
+	    "${MOUNTS[@]}" \
+	    -- "${EXTRA_ARGS[@]}"
 fi
 
 exec sbx "${RUN_ARGS[@]}" \

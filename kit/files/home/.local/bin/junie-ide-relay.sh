@@ -31,7 +31,13 @@ host_dir="${JUNIE_IDE_HOST_DIR:-}"
 ide_host="${JUNIE_IDE_HOST:-host.docker.internal}"
 relay_port="${JUNIE_IDE_RELAY_PORT:-27183}"
 relay_span="${JUNIE_IDE_RELAY_PORT_SPAN:-20}"
-endpoint="${JUNIE_IDE_ENDPOINT:-/home/agent/.local/bin/junie-ide-relay-endpoint.py}"
+if [ -n "${JUNIE_IDE_ENDPOINT:-}" ]; then
+	endpoint="$JUNIE_IDE_ENDPOINT"
+elif [ -f "/home/agent/.local/bin/junie-ide-relay-endpoint.py" ]; then
+	endpoint="/home/agent/.local/bin/junie-ide-relay-endpoint.py"
+else
+	endpoint="/usr/local/share/junie-sbx/junie-ide-relay-endpoint.py"
+fi
 interval="${JUNIE_IDE_WATCH_INTERVAL:-10}"
 
 # The field separator of the lists below, held in a variable so neither the `IFS`
@@ -100,8 +106,124 @@ find_host_dir() {
 	return 1
 }
 
-host_dir=$(find_host_dir) || exit 0
-[ -d "$host_dir" ] || exit 0
+# The value following flag $1 on the argv fed through stdin, one argument per
+# line.
+argument_after() {
+	awk -v want="$1" 'previous == want { print; exit } { previous = $0 }'
+}
+
+# Whether pid $1 is still the endpoint this script started for `$2` -- a port for
+# the RPC and MCP kinds, a socket path for `pair` -- digest $3, of kind $4 (one of
+# `rpc`, `mcp`, `pair`). A recorded pid can be handed to an unrelated process
+# once its endpoint dies -- and to another endpoint of this script, which would
+# leave the record naming a mirror that was never started -- so the arguments it
+# was started with are what confirm it, not the binary alone.
+is_our_endpoint() {
+	endpoint_pid=$1
+	endpoint_address=$2
+	endpoint_digest=$3
+	endpoint_kind=$4
+	[ -r "/proc/$endpoint_pid/cmdline" ] || return 1
+	endpoint_argv=$(tr '\0' '\n' <"/proc/$endpoint_pid/cmdline" 2>/dev/null) || return 1
+	case $endpoint_argv in
+	*'junie-ide-relay-endpoint.py'*) ;;
+	*) return 1 ;;
+	esac
+	[ "$(printf '%s\n' "$endpoint_argv" | argument_after --digest)" = "$endpoint_digest" ] || return 1
+	case $endpoint_kind in
+	pair)
+		[ "$(printf '%s\n' "$endpoint_argv" | argument_after --unix)" = "$endpoint_address" ] || return 1
+		printf '%s\n' "$endpoint_argv" | grep -qx -- '--pair' || return 1
+		;;
+	mcp)
+		[ "$(printf '%s\n' "$endpoint_argv" | argument_after --port)" = "$endpoint_address" ] || return 1
+		printf '%s\n' "$endpoint_argv" | grep -qx -- '--mcp' || return 1
+		;;
+	*)
+		[ "$(printf '%s\n' "$endpoint_argv" | argument_after --port)" = "$endpoint_address" ] || return 1
+		printf '%s\n' "$endpoint_argv" | grep -qx -- '--mcp' && return 1
+		printf '%s\n' "$endpoint_argv" | grep -qx -- '--pair' && return 1
+		;;
+	esac
+	return 0
+}
+
+# Register, update, or clear the host JetBrains IDE's filtered MCP mirror in
+# Antigravity's mcp_config.json (`jetbrains-ide`), preserving any existing
+# servers such as `mcp-gateway`.
+sync_antigravity_mcp_config() {
+	mcp_config="${JUNIE_IDE_MCP_CONFIG:-}"
+	if [ -z "$mcp_config" ]; then
+		if [ -n "${GEMINI_HOME:-}" ]; then
+			mcp_config="$GEMINI_HOME/config/mcp_config.json"
+		elif [ -d "${HOME:-/home/agent}/.gemini" ] || [ -L "${HOME:-/home/agent}/.gemini" ]; then
+			mcp_config="${HOME:-/home/agent}/.gemini/config/mcp_config.json"
+		fi
+	fi
+	[ -n "$mcp_config" ] || return 0
+
+	active_port=""
+	if [ "${1:-}" != "clear" ] && [ -d "$records_dir" ]; then
+		for record in "$records_dir"/mcp-*; do
+			[ -f "$record" ] || continue
+			read -r recorded_port endpoint_pid <"$record" || true
+			digest=${record##*/mcp-}
+			if [ -n "${recorded_port:-}" ] && [ -n "${endpoint_pid:-}" ] &&
+				kill -0 "$endpoint_pid" 2>/dev/null &&
+				is_our_endpoint "$endpoint_pid" "$recorded_port" "$digest" mcp; then
+				active_port="$recorded_port"
+				break
+			fi
+		done
+	fi
+
+	python3 - "$mcp_config" "${active_port:-}" <<-'PY'
+		import json, os, sys
+
+		cfg_path, port = sys.argv[1], sys.argv[2]
+		if not port and not os.path.exists(cfg_path):
+		    raise SystemExit(0)
+		try:
+		    with open(cfg_path) as handle:
+		        data = json.load(handle)
+		    if not isinstance(data, dict):
+		        data = {}
+		except Exception:
+		    data = {}
+
+		servers = data.get("mcpServers")
+		if not isinstance(servers, dict):
+		    servers = {}
+
+		changed = False
+		if port:
+		    want = {"serverUrl": "http://localhost:%s/stream" % port}
+		    if servers.get("jetbrains-ide") != want:
+		        servers["jetbrains-ide"] = want
+		        data["mcpServers"] = servers
+		        changed = True
+		else:
+		    if "jetbrains-ide" in servers:
+		        servers.pop("jetbrains-ide", None)
+		        data["mcpServers"] = servers
+		        changed = True
+
+		if not changed:
+		    raise SystemExit(0)
+
+		os.makedirs(os.path.dirname(cfg_path) or ".", exist_ok=True)
+		tmp_path = "%s.tmp.%d" % (cfg_path, os.getpid())
+		with open(tmp_path, "w") as handle:
+		    json.dump(data, handle, indent=2)
+		    handle.write("\n")
+		os.replace(tmp_path, cfg_path)
+	PY
+}
+
+if ! host_dir=$(find_host_dir) || [ ! -d "$host_dir" ]; then
+	sync_antigravity_mcp_config clear
+	exit 0
+fi
 
 mkdir -p "$instances_dir" "$records_dir"
 relays=$(mktemp)
@@ -168,54 +290,12 @@ except Exception:
 # than reported on every tick.
 stale_daemon_reported=0
 
-# The value following flag $1 on the argv fed through stdin, one argument per
-# line.
-argument_after() {
-	awk -v want="$1" 'previous == want { print; exit } { previous = $0 }'
-}
-
 # The pair socket this script publishes for digest $1. Short by necessity: an
 # AF_UNIX path is bounded at about a hundred bytes, and the per-project state
 # directory is already longer than that, so this sits beside the other session
 # sockets under /tmp rather than in the records directory.
 pair_path_for_digest() {
 	printf '%s/junie-ide-pair-%s.sock\n' "${JUNIE_IDE_PAIR_DIR:-/tmp}" "$1"
-}
-
-# Whether pid $1 is still the endpoint this script started for `$2` -- a port for
-# the RPC and MCP kinds, a socket path for `pair` -- digest $3, of kind $4 (one of
-# `rpc`, `mcp`, `pair`). A recorded pid can be handed to an unrelated process
-# once its endpoint dies -- and to another endpoint of this script, which would
-# leave the record naming a mirror that was never started -- so the arguments it
-# was started with are what confirm it, not the binary alone.
-is_our_endpoint() {
-	endpoint_pid=$1
-	endpoint_address=$2
-	endpoint_digest=$3
-	endpoint_kind=$4
-	[ -r "/proc/$endpoint_pid/cmdline" ] || return 1
-	endpoint_argv=$(tr '\0' '\n' <"/proc/$endpoint_pid/cmdline" 2>/dev/null) || return 1
-	case $endpoint_argv in
-	*'junie-ide-relay-endpoint.py'*) ;;
-	*) return 1 ;;
-	esac
-	[ "$(printf '%s\n' "$endpoint_argv" | argument_after --digest)" = "$endpoint_digest" ] || return 1
-	case $endpoint_kind in
-	pair)
-		[ "$(printf '%s\n' "$endpoint_argv" | argument_after --unix)" = "$endpoint_address" ] || return 1
-		printf '%s\n' "$endpoint_argv" | grep -qx -- '--pair' || return 1
-		;;
-	mcp)
-		[ "$(printf '%s\n' "$endpoint_argv" | argument_after --port)" = "$endpoint_address" ] || return 1
-		printf '%s\n' "$endpoint_argv" | grep -qx -- '--mcp' || return 1
-		;;
-	*)
-		[ "$(printf '%s\n' "$endpoint_argv" | argument_after --port)" = "$endpoint_address" ] || return 1
-		printf '%s\n' "$endpoint_argv" | grep -qx -- '--mcp' && return 1
-		printf '%s\n' "$endpoint_argv" | grep -qx -- '--pair' && return 1
-		;;
-	esac
-	return 0
 }
 
 # Echo "<address> <pid>" for an endpoint already running for digest $1 of kind
@@ -485,8 +565,14 @@ stop_pair_bridge() {
 # One pass over the host's instance files. Returns early rather than exiting when
 # the daemon is down, so that a watcher retries it on the next tick.
 relay_pass() {
-	[ -d "$host_dir" ] || return 0
-	daemon_healthy || return 0
+	if [ ! -d "$host_dir" ]; then
+		sync_antigravity_mcp_config clear
+		return 0
+	fi
+	if ! daemon_healthy; then
+		sync_antigravity_mcp_config clear
+		return 0
+	fi
 
 	# A daemon below the required version spliced the digest alone, so a
 	# preamble carrying a secret reaches it as a bare digest and one without a
@@ -504,6 +590,7 @@ relay_pass() {
 				"it has no secret check, so nothing is relayed until it is" \
 				"restarted" >&2
 		fi
+		sync_antigravity_mcp_config clear
 		return 0
 	fi
 
@@ -636,11 +723,11 @@ relay_pass() {
 		# The record is "<port> <pid>"; the pid is the field to signal.
 		read -r recorded_port endpoint_pid <"$record" || true
 		case $name in
-		mcp-*) mirror=1 ;;
-		*) mirror=0 ;;
+		mcp-*) kind=mcp ;;
+		*) kind=rpc ;;
 		esac
 		if [ -n "${endpoint_pid:-}" ] &&
-			is_our_endpoint "$endpoint_pid" "${recorded_port:-}" "$digest" "$mirror"; then
+			is_our_endpoint "$endpoint_pid" "${recorded_port:-}" "$digest" "$kind"; then
 			kill "$endpoint_pid" 2>/dev/null
 		fi
 		rm -f "$record"
@@ -719,6 +806,7 @@ relay_pass() {
 		    with open(os.path.join(instances_dir, name), "w") as handle:
 		        json.dump(info, handle)
 	PY
+	sync_antigravity_mcp_config
 }
 
 relay_pass

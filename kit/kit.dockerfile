@@ -5,7 +5,7 @@
 # not something a rebuild runs by itself, and an undefined variable or a stage named
 # in caps is a mistake worth stopping for.
 #
-# Base image for the `junie` sandbox kit.
+# Shared Playwright-enabled workload base image for host-mounted coding agents.
 #
 # The sandbox boots this instead of a bare template because a template carries
 # almost none of the libraries a Playwright browser links: without them `chrome`
@@ -51,6 +51,34 @@ RUN export DEBIAN_FRONTEND=noninteractive \
  && npm cache clean --force \
  && rm -rf /var/lib/apt/lists/*
 
+# Dispatcher entrypoint for host-mounted agent mixins: selects SBX_AGENT if set,
+# otherwise falls back to whichever host CLI junie-init.sh linked, or a login bash.
+RUN cat <<'EOF' > /usr/local/bin/sbx-entrypoint && chmod 0755 /usr/local/bin/sbx-entrypoint
+#!/bin/sh
+if [ -n "${SBX_AGENT:-}" ]; then
+	agent="${SBX_AGENT}"
+elif [ -x /home/agent/.local/bin/junie ]; then
+	agent=junie
+elif [ -x /home/agent/.local/bin/agy ]; then
+	agent=agy
+else
+	exec /bin/bash -l "$@"
+fi
+case "${agent}" in
+	antigravity | agy) exec agy --dangerously-skip-permissions "$@" ;;
+	sh | bash) exec "${agent}" -l "$@" ;;
+	*) exec "${agent}" "$@" ;;
+esac
+EOF
+
+# The image ships only C, C.utf8 and POSIX, so a host's en_US.UTF-8 name
+# resolves back to ASCII here and only C.UTF-8 is any use. Unset, the JVM
+# takes ANSI_X3.4-1968 for the console and writes a ? for every non-ASCII
+# character, which is the TUI's borders and any accented text.
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    PATH="/home/agent/.local/bin:${PATH}"
+
 # Back to the base's own user: `USER root` above would otherwise be the last word,
 # and the spec's entrypoint runs as whoever this names.
 USER agent
@@ -59,9 +87,11 @@ USER agent
 # "shell-docker" rather than this kit.
 LABEL com.docker.sandboxes.flavor="junie"
 
+# Transition label for runtimes predating com.docker.sandbox/dockerd@1.
+LABEL com.docker.sandboxes.start-docker="true"
+
 # Nothing in sbx reads this; records what the floating base resolved to at build
 # time, which is the one place the produced image says what it was built on.
 LABEL com.docker.sandboxes.base="${BASE_IMAGE}"
 
-# The entrypoint stays the base's `tini`: this image is the environment, and the
-# spec's `entrypoint` names the process to run inside it.
+ENTRYPOINT ["/usr/local/bin/sbx-entrypoint"]

@@ -4,6 +4,7 @@ set -eu
 
 CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}/junie-sbx"
 JUNIE_RO="${CONFIG_HOME}/junie_ro"
+GEMINI_RO="${CONFIG_HOME}/gemini_ro"
 
 # `mount -t` filters on the type bindfs registers as, so a view already up is
 # left alone. Otherwise bindfs has to be here: the sandbox mounts the view and
@@ -21,6 +22,23 @@ if ! mount -t fuse.bindfs | fgrep -q "${JUNIE_RO}/_junie"; then
   if ! bindfs -r --no-allow-other --resolve-symlinks ~/.junie "${JUNIE_RO}/_junie"; then
     rmdir "${JUNIE_RO}/_junie" 2> /dev/null || true
     echo "junie-sbx: bindfs could not mount ~/.junie at ${JUNIE_RO}/_junie" >&2
+    exit 1
+  fi
+fi
+
+# Expose ~/.gemini read-only when present on the host so Antigravity sandboxes
+# can link shared instructions, skills, rules, and OAuth credentials without
+# write access to the host directory.
+if [ -d "${HOME}/.gemini" ] && ! mount -t fuse.bindfs | fgrep -q "${GEMINI_RO}/_gemini"; then
+  if ! command -v bindfs > /dev/null 2>&1; then
+    echo "junie-sbx: bindfs is not installed, so ~/.gemini cannot be exposed to" >&2
+    echo "  the sandbox read-only. Install it and re-run." >&2
+    exit 1
+  fi
+  mkdir -p "${GEMINI_RO}/_gemini"
+  if ! bindfs -r --no-allow-other --resolve-symlinks "${HOME}/.gemini" "${GEMINI_RO}/_gemini"; then
+    rmdir "${GEMINI_RO}/_gemini" 2> /dev/null || true
+    echo "junie-sbx: bindfs could not mount ~/.gemini at ${GEMINI_RO}/_gemini" >&2
     exit 1
   fi
 fi

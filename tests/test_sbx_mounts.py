@@ -423,3 +423,161 @@ class OverlayInForceTest(unittest.TestCase):
         options = "lowerdir=/l,upperdir=%s,workdir=%s" % (self.base / "upper", self.base / "work")
         self.mountinfo_path.write_text(self.entry(merged, options))
         self.assertNotEqual(0, self.run_check(merged, base_upper_exists=False))
+
+
+class AgentAndBaseKitTest(unittest.TestCase):
+    """`junie-sbx.sh` selects the v3 mixin, base kit, and per-project agent home."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = pathlib.Path(self.tmp.name)
+        self.home = base / "home"
+        self.project = self.home / "git" / "project"
+        self.project.mkdir(parents=True)
+        self.config = base / "config"
+
+        self.junie_ro = self.config / "junie-sbx" / "junie_ro" / "_junie"
+        self.junie_ro.mkdir(parents=True)
+        (self.junie_ro / "AGENTS.md").write_text("junie agents\n")
+        (self.junie_ro / "docs").mkdir()
+        (self.junie_ro / "tools").mkdir()
+
+        self.gemini_ro = self.config / "junie-sbx" / "gemini_ro" / "_gemini"
+        (self.gemini_ro / "antigravity-cli" / "skills").mkdir(parents=True)
+        (self.gemini_ro / "antigravity-cli" / "rules").mkdir(parents=True)
+        (self.gemini_ro / "config").mkdir(parents=True)
+        (self.gemini_ro / "antigravity-cli" / "antigravity-oauth-token").write_text("oauth\n")
+        (self.gemini_ro / "antigravity-cli" / "settings.json").write_text('{"theme":"dark"}\n')
+        (self.gemini_ro / "antigravity-cli" / "settings.json").chmod(0o400)
+        (self.gemini_ro / "config" / "mcp_config.json").write_text('{"mcpServers":{}}\n')
+        (self.gemini_ro / "config" / "mcp_config.json").chmod(0o400)
+
+        bindir = base / "bin"
+        bindir.mkdir()
+        stub = bindir / "sbx"
+        stub.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$SBX_ARGV"\n')
+        stub.chmod(0o755)
+
+        self.argv = base / "argv"
+        self.env = {
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.config),
+            "PATH": "%s:/usr/bin:/bin" % bindir,
+            "SBX_ARGV": str(self.argv),
+            "JUNIE_SBX_UV": "0",
+            "JUNIE_SBX_PNPM": "0",
+        }
+
+    def run_script(self, args=(), extra_env=None):
+        env = dict(self.env)
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            ["bash", str(SCRIPT), *args],
+            cwd=self.project,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def passed_args(self):
+        return self.argv.read_text().splitlines()
+
+    def test_default_selects_junie_mixin_and_shared_base_kit(self):
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertIn(str(self.home / "git" / "sbx-junie" / "junie-mixin"), args)
+        self.assertIn(str(self.home / "git" / "sbx-junie" / "kit"), args)
+        self.assertIn("SBX_AGENT=junie", args)
+        self.assertIn("ollama", args)
+
+    def test_agy_alias_and_antigravity_select_antigravity_mixin(self):
+        for flag in (["--agent", "agy"], ["--agent=antigravity"]):
+            with self.subTest(flag=flag):
+                if self.argv.exists():
+                    self.argv.unlink()
+                done = self.run_script(flag)
+                self.assertEqual(0, done.returncode, done.stderr)
+                args = self.passed_args()
+                self.assertIn(str(self.home / "git" / "sbx-junie" / "antigravity-mixin"), args)
+                self.assertIn(str(self.home / "git" / "sbx-junie" / "kit"), args)
+                self.assertIn("SBX_AGENT=antigravity", args)
+                self.assertNotIn("ollama", args)
+                self.assertTrue(any(a.startswith("GEMINI_HOME=") for a in args))
+                self.assertTrue(any(a.startswith("ANTIGRAVITY_GEMINI_DIR=") for a in args))
+
+    def test_env_var_selects_agent_and_base_kit(self):
+        done = self.run_script(extra_env={
+            "JUNIE_SBX_AGENT": "agy",
+            "JUNIE_SBX_BASE_KIT": "docker/sbx-kit-shell:1.0.4",
+        })
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertIn(str(self.home / "git" / "sbx-junie" / "antigravity-mixin"), args)
+        self.assertIn("docker/sbx-kit-shell:1.0.4", args)
+
+    def test_cli_base_kit_flag_overrides_base_kit(self):
+        done = self.run_script(["--agent", "junie", "--base-kit", "custom/base:1.0"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertIn("custom/base:1.0", args)
+        self.assertIn(str(self.home / "git" / "sbx-junie" / "junie-mixin"), args)
+
+    def test_invalid_agent_is_rejected(self):
+        done = self.run_script(["--agent", "unknown"])
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("junie or antigravity", done.stderr)
+        self.assertFalse(self.argv.exists())
+
+    def test_gemini_home_links_and_seeds_writable_state_without_clobbering(self):
+        (self.gemini_ro / "AGENTS.md").write_text("gemini agents\n")
+        done = self.run_script(["--agent", "agy"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        gemini_homes = list((self.config / "junie-sbx" / "sbx-state").glob("*/_gemini"))
+        self.assertEqual(1, len(gemini_homes))
+        gh = gemini_homes[0]
+        self.assertEqual((gh / "AGENTS.md").resolve(), (self.gemini_ro / "AGENTS.md").resolve())
+        self.assertEqual((gh / "docs").resolve(), (self.junie_ro / "docs").resolve())
+        self.assertEqual((gh / "tools").resolve(), (self.junie_ro / "tools").resolve())
+        self.assertEqual(
+            (gh / "antigravity-cli" / "antigravity-oauth-token").resolve(),
+            (self.gemini_ro / "antigravity-cli" / "antigravity-oauth-token").resolve(),
+        )
+        self.assertEqual(
+            (gh / "antigravity-cli" / "skills").resolve(),
+            (self.gemini_ro / "antigravity-cli" / "skills").resolve(),
+        )
+        settings = gh / "antigravity-cli" / "settings.json"
+        self.assertFalse(settings.is_symlink())
+        self.assertTrue(os.access(settings, os.W_OK))
+        settings.write_text('{"custom":true}\n')
+        done2 = self.run_script(["--agent", "agy"])
+        self.assertEqual(0, done2.returncode, done2.stderr)
+        self.assertEqual('{"custom":true}\n', settings.read_text())
+
+    def test_antigravity_runs_with_only_gemini_ro_populated(self):
+        for item in self.junie_ro.iterdir():
+            if item.is_dir():
+                item.rmdir()
+            else:
+                item.unlink()
+        self.junie_ro.rmdir()
+        done = self.run_script(["--agent", "agy"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertNotIn("%s:ro" % self.junie_ro, self.passed_args())
+        self.assertIn("%s:ro" % self.gemini_ro, self.passed_args())
+
+    def test_antigravity_fails_when_both_views_are_missing(self):
+        for path in (self.junie_ro, self.gemini_ro):
+            for child in sorted(path.rglob("*"), reverse=True):
+                if child.is_dir():
+                    child.rmdir()
+                else:
+                    child.unlink()
+            path.rmdir()
+        done = self.run_script(["--agent", "agy"])
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("setup-junie-sbx.sh", done.stderr)
+        self.assertFalse(self.argv.exists())
