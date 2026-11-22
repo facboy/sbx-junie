@@ -408,8 +408,8 @@ bind, the terminal filter's splitting, `agent-sbx.sh`'s handling of `mounts` ent
 python3 -B -m unittest discover -s tests
 ```
 
-`-B` keeps the run from writing `tests/__pycache__`; the suite loads the kit's scripts as
-files, and bytecode beside them would land in the tree the image copies into the sandbox.
+`-B` keeps the run from writing `tests/__pycache__`; the suite loads the scripts as
+files, and bytecode beside them would land in the tree the mixins copy into the sandbox.
 
 The MCP cases drive `splice_mcp` over socket pairs with a fake IDE, so a withheld call is
 shown never to reach it, and the splice cases run the same scenarios over the daemon's copy

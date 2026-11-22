@@ -1,4 +1,4 @@
-"""`setup-junie-sbx.sh` turns clipboard text copy on, once.
+"""`setup-agent-sbx.sh` turns clipboard text copy on, once.
 
 A sandbox has no display server, so the runtime supplies `wl-copy`, `xclip` and
 `xsel` as shims that post the text to the host bridge; the host gates that write

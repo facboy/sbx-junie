@@ -1,6 +1,6 @@
 """`agent-sbx.sh` asks the operator before mounting a path outside the project.
 
-`.junie/sbx.toml` sits in the project, which the agent can write, so a `mounts`
+`.sbx/config.toml` sits in the project, which the agent can write, so a `mounts`
 entry in it is a request rather than a grant. A path under the project is
 already the workspace and needs nothing; one outside it is mounted only after
 the operator has approved it once, and the approval is recorded beside the relay
@@ -326,6 +326,13 @@ class SessionViewTest(unittest.TestCase):
         self.assertEqual(0, self.run_script().returncode)
         for directory in (self.config / "agent-sbx" / "sbx-state").glob("*/_junie/sessions"):
             self.assertFalse((directory / "session-theirs").exists())
+        args = self.argv.read_text().splitlines()
+        view = self.config / "agent-sbx" / "junie_ro" / "_junie"
+        self.assertNotIn("%s:ro" % view, args)
+        self.assertIn("%s:ro" % (view / "AGENTS.md"), args)
+        self.assertIn("%s:ro" % (view / "sessions" / "session-mine"), args)
+        self.assertNotIn("%s:ro" % (view / "sessions" / "session-theirs"), args)
+        self.assertNotIn("%s:ro" % (view / "sessions" / "session-unindexed"), args)
 
 
 class OverlayInForceTest(unittest.TestCase):
@@ -566,8 +573,11 @@ class AgentAndBaseKitTest(unittest.TestCase):
         self.junie_ro.rmdir()
         done = self.run_script(["--agent", "agy"])
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertNotIn("%s:ro" % self.junie_ro, self.passed_args())
-        self.assertIn("%s:ro" % self.gemini_ro, self.passed_args())
+        args = self.passed_args()
+        self.assertNotIn("%s:ro" % self.junie_ro, args)
+        self.assertNotIn("%s:ro" % self.gemini_ro, args)
+        self.assertIn("%s:ro" % (self.gemini_ro / "antigravity-cli" / "skills"), args)
+        self.assertIn("JB_IDE_PROJECT=%s" % self.project, args)
 
     def test_antigravity_fails_when_both_views_are_missing(self):
         for path in (self.junie_ro, self.gemini_ro):
@@ -589,3 +599,16 @@ class AgentAndBaseKitTest(unittest.TestCase):
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertIn(".junie/sbx.toml is deprecated; move it to .sbx/config.toml", done.stderr)
         self.assertIn("AGENT_SBX_UV=0", self.passed_args())
+
+    def test_project_name_with_spaces_and_commas_is_sanitized_in_state_dir(self):
+        special = self.home / "git" / "my project,v2"
+        special.mkdir(parents=True)
+        done = subprocess.run(
+            ["bash", str(SCRIPT)], cwd=special, env=self.env, capture_output=True, text=True
+        )
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertIn("JB_IDE_PROJECT=%s" % special, args)
+        state_dirs = [p.name for p in (self.config / "agent-sbx" / "sbx-state").iterdir()]
+        self.assertEqual(1, len(state_dirs))
+        self.assertTrue(state_dirs[0].startswith("my_project_v2-"), state_dirs[0])

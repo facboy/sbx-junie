@@ -25,7 +25,7 @@ capabilities:
           - generativelanguage.googleapis.com
           - api.x.ai
           - openrouter.ai
-          # Reaches the host `junie-ide-relayd` daemon on its fixed loopback port.
+          # Reaches the host `jb-ide-relayd` daemon on its fixed loopback port.
           - localhost:27183
 
   - type: com.docker.sandbox/credential@1
@@ -176,7 +176,7 @@ capabilities:
             - sh
             - -c
             - >-
-              rm -f /home/agent/.local/bin/junie
+              rm -f /home/agent/.local/bin/junie /home/agent/.local/bin/junie-tty-filter.py
               && cp /usr/local/share/agent-sbx/junie-tty-filter.sh /home/agent/.local/bin/junie
               && cp /usr/local/share/agent-sbx/junie-tty-filter.py /home/agent/.local/bin/junie-tty-filter.py
               && chmod +x /home/agent/.local/bin/junie /home/agent/.local/bin/junie-tty-filter.py

@@ -86,7 +86,7 @@ class StubRelayDaemon:
 
 
 class AntigravityMcpRelaySyncTest(unittest.TestCase):
-    """`junie-ide-relay.sh` mirrors the host IDE MCP port into `mcp_config.json`."""
+    """`jb-ide-relay.sh` mirrors the host IDE MCP port into `mcp_config.json`."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -198,7 +198,7 @@ class AntigravityMcpRelaySyncTest(unittest.TestCase):
 
 
 class SetupGeminiBindfsTest(unittest.TestCase):
-    """`setup-junie-sbx.sh` exposes `~/.gemini` read-only when present."""
+    """`setup-agent-sbx.sh` exposes `~/.gemini` read-only when present."""
 
     def test_mounts_gemini_ro_when_dot_gemini_exists(self):
         with tempfile.TemporaryDirectory() as tmp:

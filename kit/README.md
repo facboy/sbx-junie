@@ -125,7 +125,7 @@ notice. The same relay carries it:
   on `127.0.0.1` and `::1` alike: `localhost` resolves to the IPv6 loopback first, and a listener on
   one family alone leaves every connection waiting on a refused attempt on the other.
 - For Antigravity (`antigravity-mixin`), whenever an active MCP mirror port is running (and `GEMINI_HOME`,
-  `~/.gemini`, or `JUNIE_IDE_MCP_CONFIG` is present), `jb-ide-relay.sh` registers or updates
+  `~/.gemini`, or `JB_IDE_MCP_CONFIG` is present), `jb-ide-relay.sh` registers or updates
   `mcpServers.jetbrains-ide` (`{"serverUrl": "http://localhost:<port>/stream"}`) in
   `mcp_config.json` while preserving other servers such as `mcp-gateway`, and removes the entry when
   no IDE/daemon is running.
@@ -292,7 +292,7 @@ that runs the CLI on a PTY of its own and hands it whole input sequences only (s
 ## Cleanup
 
 Inside the sandbox, `jb-ide-relay.sh` leaves endpoints and instance files under
-`JUNIE_HOME/ide-relay/` and `/home/agent/.junie/instances`, and (when Antigravity state is
+`JUNIE_HOME/jb-ide-relay/` and `/home/agent/.junie/instances`, and (when Antigravity state is
 present) a `jetbrains-ide` entry in `mcp_config.json`. Removing the per-project state
 directory under `${XDG_CONFIG_HOME:-~/.config}/agent-sbx/sbx-state/` clears `_junie/`,
 `_gemini/`, and `overlays/`.

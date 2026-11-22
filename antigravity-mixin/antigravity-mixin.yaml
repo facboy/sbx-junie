@@ -32,7 +32,7 @@ capabilities:
           - play.googleapis.com
           - safebrowsing.googleapis.com
           - www.gstatic.com
-          # Reaches the host `junie-ide-relayd` daemon on its fixed loopback port.
+          # Reaches the host `jb-ide-relayd` daemon on its fixed loopback port.
           - localhost:27183
 
   - type: com.docker.sandbox/credential@1

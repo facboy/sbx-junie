@@ -69,7 +69,8 @@ USER_PNPM="${HOME}/.local/share/pnpm"
 USER_PNPM_CACHE="${HOME}/.cache/pnpm"
 USER_PW_CACHE="${HOME}/.cache/ms-playwright"
 
-PROJ="$(basename "$(pwd)")"
+PROJ_RAW="$(basename "$(pwd)")"
+PROJ="${PROJ_RAW//[^[:alnum:]._-]/_}"
 # The state directory is keyed on the project's whole path, not just its name:
 # two checkouts whose directories happen to share a name are two projects, and
 # their sessions and caches must not mix. The relay secret is keyed on the same
@@ -92,7 +93,7 @@ OV_ROOT="${PROJ_DIR}/overlays"
 # the CLI recorded, so it is renamed the first time rather than abandoned. A
 # directory with an overlay still mounted under it is left where it is: that mount
 # is a path inside it, and moving it would leave the mount naming nothing.
-LEGACY_DIR="${SBX_STATE_DIR}/${PROJ}"
+LEGACY_DIR="${SBX_STATE_DIR}/${PROJ_RAW}"
 if [[ -d "${LEGACY_DIR}" && ! -e "${PROJ_DIR}" ]]; then
 	if grep -qF " ${LEGACY_DIR}/" /proc/self/mounts 2> /dev/null; then
 		echo "agent-sbx: leaving ${LEGACY_DIR} in place: an overlay under it is" >&2
@@ -552,30 +553,6 @@ if [[ "${PNPM_ON}" == 1 ]]; then
 	PW_CACHE_RO="${OVERLAY_RO}"
 fi
 
-if [[ "${AGENT}" == "junie" ]]; then
-	MOUNTS=(
-		.
-		"${JUNIE_HOME}"
-		"${HOME}/.junie/instances:ro"
-		"${DOT_JUNIE_RO}:ro"
-		"${JUNIE_SHARE}:ro"
-		"${HOME}/.local/bin:ro"
-	)
-else
-	MOUNTS=(
-		.
-		"${GEMINI_HOME}"
-		"${HOME}/.junie/instances:ro"
-	)
-	if [[ -n "$(ls -A "${DOT_JUNIE_RO}" 2> /dev/null)" ]]; then
-		MOUNTS+=("${DOT_JUNIE_RO}:ro")
-	fi
-	if [[ -n "$(ls -A "${DOT_GEMINI_RO}" 2> /dev/null)" ]]; then
-		MOUNTS+=("${DOT_GEMINI_RO}:ro")
-	fi
-	MOUNTS+=("${HOME}/.local/bin:ro")
-fi
-
 # sbx rejects a mount whose host path is missing, so the optional host trees are
 # added only when present. The overlays this script creates always exist.
 add_mount() {
@@ -583,6 +560,56 @@ add_mount() {
 		MOUNTS+=("$1$2")
 	fi
 }
+
+add_junie_ro_mounts() {
+	local name
+	for name in AGENTS.md docs tools; do
+		add_mount "${DOT_JUNIE_RO}/${name}" ":ro"
+	done
+}
+
+add_gemini_ro_mounts() {
+	local top_name cli_name
+	for top_name in AGENTS.md GEMINI.md; do
+		add_mount "${DOT_GEMINI_RO}/${top_name}" ":ro"
+	done
+	for cli_name in antigravity-oauth-token installation_id skills rules plugins hooks AGENTS.md GEMINI.md; do
+		add_mount "${DOT_GEMINI_RO}/antigravity-cli/${cli_name}" ":ro"
+	done
+}
+
+if [[ "${AGENT}" == "junie" ]]; then
+	MOUNTS=(
+		.
+		"${JUNIE_HOME}"
+		"${HOME}/.junie/instances:ro"
+		"${JUNIE_SHARE}:ro"
+		"${HOME}/.local/bin:ro"
+	)
+	add_junie_ro_mounts
+	for session in "${DOT_JUNIE_RO}"/sessions/session-*; do
+		[[ -e "${session}" ]] || continue
+		this_project_session "${session##*/}" || continue
+		if [[ -e "${JUNIE_HOME}/sessions/${session##*/}" &&
+			! -L "${JUNIE_HOME}/sessions/${session##*/}" ]]; then
+			continue
+		fi
+		MOUNTS+=("${session}:ro")
+	done
+else
+	MOUNTS=(
+		.
+		"${GEMINI_HOME}"
+		"${HOME}/.junie/instances:ro"
+	)
+	if [[ -n "$(ls -A "${DOT_JUNIE_RO}" 2> /dev/null)" ]]; then
+		add_junie_ro_mounts
+	fi
+	if [[ -n "$(ls -A "${DOT_GEMINI_RO}" 2> /dev/null)" ]]; then
+		add_gemini_ro_mounts
+	fi
+	MOUNTS+=("${HOME}/.local/bin:ro")
+fi
 
 if [[ "${UV_ON}" == 1 ]]; then
 	add_mount "${USER_UV}" ":ro"
@@ -596,7 +623,7 @@ if [[ "${PNPM_ON}" == 1 ]]; then
 	add_mount "${PW_CACHE_MERGED}" "${PW_CACHE_RO}"
 fi
 
-# The project's own mounts from `.junie/sbx.toml` follow the built-in ones.
+# The project's own mounts from `.sbx/config.toml` follow the built-in ones.
 if [[ ${#CUSTOM_MOUNTS[@]} -gt 0 ]]; then
 	MOUNTS+=("${CUSTOM_MOUNTS[@]}")
 fi
@@ -609,6 +636,7 @@ ENVS=(
 	--env "USER_HOME=${HOME}"
 	--env "JB_IDE_RELAY_SECRET=${RELAY_SECRET}"
 	--env "JB_IDE_HOST_DIR=${HOME}/.junie/instances"
+	--env "JB_IDE_PROJECT=${PWD}"
 	--env "AGENT_SBX_UV=${UV_ON}"
 	--env "AGENT_SBX_PNPM=${PNPM_ON}"
 	--env "SBX_AGENT=${AGENT}"

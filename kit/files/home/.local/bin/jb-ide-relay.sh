@@ -6,9 +6,8 @@
 # without restarting the sandbox; a bare run does it once. See "Relay
 # architecture" in README.md, and the host steps in ../README.md.
 #
-# Invoked through `sh` because files under `files/home/` land 0644 (see
-# picoclaw). Endpoint pids are recorded under Junie Home and reuse is keyed by
-# project, so nothing here matches on a command line unless it is about to
+# Invoked through `sh` so callers do not depend on execute bits. Endpoint pids
+# are recorded under Junie Home and reuse is keyed by project, so nothing here matches on a command line unless it is about to
 # signal a process.
 set -u
 
