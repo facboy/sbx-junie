@@ -707,3 +707,77 @@ project it names, and an absent `projectPath` still means the digest's project.
    covers the bind.
 6. ~~The refusal body's JSON, the probe's argv, the duplicate framing header, and the read
    caps~~ — done; `MAX_HEAD` and `MAX_MESSAGE` bound the two reads.
+
+
+## Third review
+
+Review of the repository at `386207b` after the Sandbox Kit v3 migration and Antigravity
+(`agy`) mixin addition. Every tracked file outside `sbx-kits-contrib` was read, and
+`python3 -B -m unittest discover -s tests` passes (169 tests).
+
+### High severity
+
+#### 1. `junie-mixin` startup hook fails because `cp` copies `junie-tty-filter.py` onto a symlink to itself
+
+The first startup hook in `junie-mixin/junie-mixin.yaml` runs `agent-init.sh`, which symlinks
+every file under `/usr/local/share/agent-sbx/*` into `/home/agent/.local/bin/` — including
+`/home/agent/.local/bin/junie-tty-filter.py -> /usr/local/share/agent-sbx/junie-tty-filter.py`.
+The fourth hook then removes only `/home/agent/.local/bin/junie` and runs `cp` on both
+`junie-tty-filter.sh` and `junie-tty-filter.py`. Because `/home/agent/.local/bin/junie-tty-filter.py`
+is still a symlink to the source file, `cp` fails with `are the same file` (`exit 1`).
+
+Remove `/home/agent/.local/bin/junie-tty-filter.py` alongside `junie` before `cp`, or link
+`junie-tty-filter.sh` to `/home/agent/.local/bin/junie` directly since `agent-init.sh`
+already linked `junie-tty-filter.py` and the staged files are `0755`.
+
+#### 2. Cross-project transcripts and raw OAuth credentials remain mounted via `${DOT_JUNIE_RO}` and `${DOT_GEMINI_RO}`
+
+`docs/sandbox_review.md` marks Finding 6 resolved because `init_junie_home` links only this
+project's sessions into `${JUNIE_HOME}/sessions/`. However, `agent-sbx.sh` still mounts the
+full `${DOT_JUNIE_RO}:ro` bindfs view into the sandbox so those symlinks resolve. Any process
+inside the sandbox can read `${DOT_JUNIE_RO}/sessions/session-*`, `${DOT_JUNIE_RO}/history.jsonl`,
+and `${DOT_JUNIE_RO}/trust/authentication-key` directly.
+
+For Antigravity (`--agent agy`), mounting `${DOT_GEMINI_RO}:ro` likewise exposes every
+project's transcripts under `${DOT_GEMINI_RO}/antigravity-cli/brain/` as well as the raw
+Google OAuth token (`antigravity-oauth-token`), unlike the proxy-managed `credential@1` API
+keys that never enter the sandbox.
+
+### Medium severity
+
+#### 3. `jb-ide-relay.sh` guesses `sandbox_project` from `/proc/mounts` order
+
+`junie-mixin.yaml` and `antigravity-mixin.yaml` pass `JB_IDE_PROJECT` into the relay hooks,
+and `jb-ide-relay.sh` checks `JB_IDE_PROJECT` first, falling back to the first writable
+`virtiofs` mount in `/proc/mounts`. `agent-sbx.sh` never sets `JB_IDE_PROJECT`, so the
+relay relies on `/proc/mounts` listing the workspace before the writable `_junie`/`_gemini`
+and cache overlay mounts. Pass `--env "JB_IDE_PROJECT=${PWD}"` in `ENVS`.
+
+#### 4. `overlay_in_force` and `merge_overlay` break on spaces or commas in the project directory name
+
+`agent-sbx.sh` builds `PROJ_DIR` from raw `basename "$(pwd)"`. In `/proc/self/mountinfo`, the
+kernel encodes spaces as `\040`, so `awk -v m="${merged}" '$5 == m {print}'` in
+`overlay_in_force` never matches when `PROJ` contains a space, forcing `merge_overlay` to
+fall back to `:ro`. Commas or colons in `PROJ` also break the `lowerdir=,upperdir=,workdir=`
+option string. Sanitize `PROJ` when constructing `PROJ_DIR`.
+
+#### 5. Triplicated payload scripts across `kit/`, `junie-mixin/`, and `antigravity-mixin/`
+
+`kit/kit.dockerfile` has no `COPY` instruction, so `kit/files/home/.local/bin/*` is never
+copied into the base workload image; it exists only because `tests/scripts.py` loads from
+`kit/files/home/.local/bin/` and `tests/test_v3_kits.py` enforces byte-for-byte copies
+across the three directories. `README.md` and `tests/scripts.py` still state that the image
+copies `kit/files/home/.local/bin/` wholesale into the sandbox.
+
+### Low severity and nits
+
+1. Stale pre-rename identifiers remain in docs, comments, and test docstrings:
+   `JUNIE_IDE_MCP_CONFIG` (for `JB_IDE_MCP_CONFIG`) and `JUNIE_HOME/ide-relay/` (for
+   `JUNIE_HOME/jb-ide-relay/`) in `kit/README.md`; `junie-ide-relayd` in
+   `junie-mixin/junie-mixin.yaml` and `antigravity-mixin/antigravity-mixin.yaml`;
+   `.junie/sbx.toml` in `agent-sbx.sh` and `tests/test_sbx_mounts.py`; and
+   `junie-ide-relay.sh` / `setup-junie-sbx.sh` in `tests/test_v3_kits.py` and
+   `tests/test_clipboard_setup.py`.
+2. `jb-ide-relay.sh` still comments that it is invoked through `sh` because files under
+   `files/home/` land `0644`, whereas `junie-mixin.dockerfile` and
+   `antigravity-mixin.dockerfile` copy them with `--chmod=0755`.
