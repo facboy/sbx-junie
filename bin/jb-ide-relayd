@@ -54,9 +54,9 @@ what keeps the idle budget from closing the connection; once it ends, a session
 with no traffic for `IDLE_TIMEOUT` is closed. The RPC relay above is left a
 plain splice.
 
-Every preamble but `health` carries the sandbox's secret, which `junie-sbx.sh`
+Every preamble but `health` carries the sandbox's secret, which `agent-sbx.sh`
 provisions as it starts the sandbox: one record per project under
-`${XDG_CONFIG_HOME:-$HOME/.config}/junie-sbx/relay-secrets`, naming the project
+`${XDG_CONFIG_HOME:-$HOME/.config}/agent-sbx/relay-secrets`, naming the project
 and its secret. A connection is spliced only when its secret matches a record
 whose project contains the IDE's, so a sandbox reaches its own project's IDE and
 no other, and a local process without the secret reaches nothing at all. A digest
@@ -67,7 +67,7 @@ nothing.
 A secret is only a credential while it is the operator's alone, so the daemon
 refuses to start when the records, or the directory holding them, are reachable
 beyond their owner: the fix it names is `chmod 700` and `chmod 600`, which is
-what `junie-sbx.sh` writes. Refusing rather than skipping, since a daemon that
+what `agent-sbx.sh` writes. Refusing rather than skipping, since a daemon that
 started anyway would keep a reach its operator believes it denied. Such a
 refusal, and a config file that will not load, exit `EX_CONFIG` (78) rather than
 1, so a supervisor can stop retrying a start only a setting can fix.
@@ -77,11 +77,11 @@ the flags below name another:
 
     allow_tools = ["apply_patch", "get_*"]
 
-It is read from `${XDG_CONFIG_HOME:-$HOME/.config}/junie-sbx/relayd.toml`, or
-`$JUNIE_IDE_RELAYD_CONFIG`, or `--config PATH`, each overriding the one before.
+It is read from `${XDG_CONFIG_HOME:-$HOME/.config}/agent-sbx/relayd.toml`, or
+`$JB_IDE_RELAYD_CONFIG`, or `--config PATH`, each overriding the one before.
 `SIGHUP` re-reads it, so a change needs no restart.
 
-    bin/junie-ide-relayd [--port PORT] [--instances DIR] [--secrets DIR]
+    bin/jb-ide-relayd [--port PORT] [--instances DIR] [--secrets DIR]
                           [--config PATH] [--allow-tool NAME]...
                           [--no-tool-filter]
 
@@ -135,7 +135,7 @@ SECRETS_DIRNAME = "relay-secrets"
 # this is; the sample unit names it in `RestartPreventExitStatus`. A transient
 # failure, such as a port another process holds, keeps exiting 1.
 EX_CONFIG = 78
-# Records hold the hex `secrets.token_hex(32)` that `junie-sbx.sh` wrote.
+# Records hold the hex `secrets.token_hex(32)` that `agent-sbx.sh` wrote.
 SECRET_HEX_LEN = 64
 PREAMBLE_PREFIX = b"JUNIE-RELAY 1 "
 # The protocol version this daemon answers with. The sandbox reads it from the
@@ -312,7 +312,7 @@ REAP_TIMEOUT = 60
 OWED_LIMIT = 1024
 # The `PairHello` sent to a plugin's pair socket: who is asking, and what for. The
 # plugin records both and answers with a token; neither is checked against a list.
-PAIR_CLIENT = "junie-ide-relayd"
+PAIR_CLIENT = "jb-ide-relayd"
 PAIR_CLIENT_VERSION = "1"
 # How long to wait for a plugin to answer a `PairHello` on its pair socket. The
 # socket is local and answers at once, so a delay that long means it is not
@@ -336,18 +336,18 @@ def resolve_instances(explicit):
 def default_config_root():
     """The config root the rest of this repo uses, so one root holds all of it.
 
-    `junie-sbx.sh` puts its read-only view, its state and the relay secrets
+    `agent-sbx.sh` puts its read-only view, its state and the relay secrets
     there. `HOME` and the environment are the fallbacks, so a path that is set
     but empty still resolves somewhere real.
     """
     config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
         os.environ.get("HOME") or os.path.expanduser("~"), ".config")
-    return os.path.join(config_home, "junie-sbx")
+    return os.path.join(config_home, "agent-sbx")
 
 
 def default_config_path():
     """The config file read when no flag or environment variable names one."""
-    return os.environ.get("JUNIE_IDE_RELAYD_CONFIG") or os.path.join(
+    return os.environ.get("JB_IDE_RELAYD_CONFIG") or os.path.join(
         default_config_root(), CONFIG_BASENAME)
 
 
@@ -414,18 +414,18 @@ def resolve_allow_rpc(config_path, allow_rpc, no_rpc_filter):
 
 def report_allow(patterns, source):
     if patterns is None:
-        sys.stderr.write("junie-ide-relayd: MCP tools are unfiltered (%s)\n" % source)
+        sys.stderr.write("jb-ide-relayd: MCP tools are unfiltered (%s)\n" % source)
         return
     named = ", ".join(patterns) if patterns else "none -- every call is refused"
-    sys.stderr.write("junie-ide-relayd: allowing MCP tools (%s): %s\n" % (source, named))
+    sys.stderr.write("jb-ide-relayd: allowing MCP tools (%s): %s\n" % (source, named))
 
 
 def report_allow_rpc(methods, source):
     if methods is None:
-        sys.stderr.write("junie-ide-relayd: RPC methods are unfiltered (%s)\n" % source)
+        sys.stderr.write("jb-ide-relayd: RPC methods are unfiltered (%s)\n" % source)
         return
     named = ", ".join(methods) if methods else "none -- every method is refused"
-    sys.stderr.write("junie-ide-relayd: allowing RPC methods (%s): %s\n" % (source, named))
+    sys.stderr.write("jb-ide-relayd: allowing RPC methods (%s): %s\n" % (source, named))
 
 
 class AllowState:
@@ -462,7 +462,7 @@ class AllowState:
             methods, rpc_source = resolve_allow_rpc(self.config_path, self.allow_rpc,
                                                     self.no_rpc_filter)
         except (OSError, ValueError) as err:
-            sys.stderr.write("junie-ide-relayd: keeping the current allowlist: %s: %s\n"
+            sys.stderr.write("jb-ide-relayd: keeping the current allowlist: %s: %s\n"
                              % (self.config_path, err))
             return
         self.patterns, self.source = patterns, source
@@ -589,7 +589,7 @@ def pair_socket_for_digest(instances_dir, digest):
 
 
 # What a secret, or the directory holding one, may grant beyond its owner: none.
-# `junie-sbx.sh` writes records 0600 inside a 0700 directory, and anything wider
+# `agent-sbx.sh` writes records 0600 inside a 0700 directory, and anything wider
 # hands the credential to another local user, who can then reach the project's
 # IDE -- the reach the secret exists to deny.
 GROUP_OTHER_BITS = 0o077
@@ -618,7 +618,7 @@ def exposed_secret_paths(secrets_dir):
     Both levels count. A record inside a directory others can read is exposed
     with it, and a directory others can write is one they can add a record of
     their own to. An absent directory is not a problem: it holds no secret, and
-    `junie-sbx.sh` creates it 0700.
+    `agent-sbx.sh` creates it 0700.
     """
     if exposed(secrets_dir) is None:
         return []
@@ -639,7 +639,7 @@ def report_exposed_once(path, fix):
         if path in REPORTED:
             return
         REPORTED.add(path)
-    sys.stderr.write("junie-ide-relayd: ignoring %s: reachable beyond its owner, so its "
+    sys.stderr.write("jb-ide-relayd: ignoring %s: reachable beyond its owner, so its "
                      "secret is not trusted; %s\n" % (path, fix))
 
 
@@ -649,13 +649,13 @@ def report_skipped_once(path, why):
         if path in REPORTED:
             return
         REPORTED.add(path)
-    sys.stderr.write("junie-ide-relayd: ignoring %s: %s\n" % (path, why))
+    sys.stderr.write("jb-ide-relayd: ignoring %s: %s\n" % (path, why))
 
 
 def read_secrets(secrets_dir):
     """The provisioned records, as a list of (project path, secret).
 
-    One record per project, written by `junie-sbx.sh`: a JSON object naming the
+    One record per project, written by `agent-sbx.sh`: a JSON object naming the
     project and the secret its sandbox carries. A record that does not read is
     skipped rather than fatal -- one unreadable file must not take down a daemon
     that serves every sandbox -- and a missing directory is no records at all,
@@ -1562,7 +1562,7 @@ def splice_to(conn, port, digest):
         upstream = socket.create_connection(("127.0.0.1", port), timeout=5)
     except OSError as err:
         conn.close()
-        sys.stderr.write("junie-ide-relayd: %s: %s\n" % (digest, err))
+        sys.stderr.write("jb-ide-relayd: %s: %s\n" % (digest, err))
         return
     upstream.settimeout(None)
     conn.settimeout(None)
@@ -2040,7 +2040,7 @@ def splice_mcp(client, upstream, allow, root=None, methods=None):
                         # The daemon cannot read this reply, so it cannot see the
                         # tools it names: answering the client closes the session
                         # rather than handing it a list the filter never saw.
-                        sys.stderr.write("junie-ide-relayd: closing a session whose "
+                        sys.stderr.write("jb-ide-relayd: closing a session whose "
                                          "reply the filter could not read\n")
                         return
                 if not answer_locked(reply):
@@ -2069,14 +2069,14 @@ def relay_mcp(conn, instances_dir, digest, allow_state):
     outcome, port = mcp_port_for_digest(instances_dir, digest)
     if outcome != "port":
         conn.close()
-        sys.stderr.write("junie-ide-relayd: no built-in MCP server for digest %s (%s)\n"
+        sys.stderr.write("jb-ide-relayd: no built-in MCP server for digest %s (%s)\n"
                          % (digest, outcome))
         return
     try:
         upstream = socket.create_connection(("127.0.0.1", port), timeout=5)
     except OSError as err:
         conn.close()
-        sys.stderr.write("junie-ide-relayd: %s: %s\n" % (digest, err))
+        sys.stderr.write("jb-ide-relayd: %s: %s\n" % (digest, err))
         return
     upstream.settimeout(IDLE_TIMEOUT)
     conn.settimeout(IDLE_TIMEOUT)
@@ -2099,7 +2099,7 @@ def relay_rpc(conn, instances_dir, digest, allow_state):
     port = port_for_digest(instances_dir, digest)
     if port is None:
         conn.close()
-        sys.stderr.write("junie-ide-relayd: no running IDE for digest %s\n" % digest)
+        sys.stderr.write("jb-ide-relayd: no running IDE for digest %s\n" % digest)
         return
     methods = allow_state.methods
     if methods is None:
@@ -2109,7 +2109,7 @@ def relay_rpc(conn, instances_dir, digest, allow_state):
         upstream = socket.create_connection(("127.0.0.1", port), timeout=5)
     except OSError as err:
         conn.close()
-        sys.stderr.write("junie-ide-relayd: %s: %s\n" % (digest, err))
+        sys.stderr.write("jb-ide-relayd: %s: %s\n" % (digest, err))
         return
     upstream.settimeout(IDLE_TIMEOUT)
     conn.settimeout(IDLE_TIMEOUT)
@@ -2128,7 +2128,7 @@ def relay_pair(conn, instances_dir, digest):
     path = pair_socket_for_digest(instances_dir, digest)
     if path is None:
         conn.close()
-        sys.stderr.write("junie-ide-relayd: no pair socket for digest %s\n" % digest)
+        sys.stderr.write("jb-ide-relayd: no pair socket for digest %s\n" % digest)
         return
     try:
         upstream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -2139,7 +2139,7 @@ def relay_pair(conn, instances_dir, digest):
             raise
     except OSError:
         conn.close()
-        sys.stderr.write("junie-ide-relayd: %s names a pair socket nothing listens on: %s\n"
+        sys.stderr.write("jb-ide-relayd: %s names a pair socket nothing listens on: %s\n"
                          % (digest, path))
         return
     upstream.settimeout(None)
@@ -2150,19 +2150,19 @@ def relay_pair(conn, instances_dir, digest):
 def authenticate(conn, secrets_dir, instances_dir, payload):
     """The digest an authenticated preamble names, or None after closing it.
 
-    Every preamble but `health` carries the secret `junie-sbx.sh` provisioned
+    Every preamble but `health` carries the secret `agent-sbx.sh` provisioned
     for the sandbox's project, so a connection naming another project's digest
     is refused here rather than spliced to that project's IDE.
     """
     digest, secret = split_digest_secret(payload)
     if digest is None:
         conn.close()
-        sys.stderr.write("junie-ide-relayd: rejected a preamble without a project "
+        sys.stderr.write("jb-ide-relayd: rejected a preamble without a project "
                          "digest and secret\n")
         return None
     if not authorized(secrets_dir, instances_dir, digest, secret):
         conn.close()
-        sys.stderr.write("junie-ide-relayd: refused %s: no provisioned secret matches\n"
+        sys.stderr.write("jb-ide-relayd: refused %s: no provisioned secret matches\n"
                          % digest)
         return None
     return digest
@@ -2172,7 +2172,7 @@ def handle(conn, instances_dir, secrets_dir, allow_state):
     payload = read_preamble(conn)
     if payload is None:
         conn.close()
-        sys.stderr.write("junie-ide-relayd: rejected a connection with no relay preamble\n")
+        sys.stderr.write("jb-ide-relayd: rejected a connection with no relay preamble\n")
         return
     if payload == HEALTH_PAYLOAD:
         # Lets the sandbox-side relay tell "daemon absent" from "daemon here"
@@ -2216,7 +2216,7 @@ def serve(conn, instances_dir, secrets_dir, allow_state):
     try:
         handle(conn, instances_dir, secrets_dir, allow_state)
     except Exception as err:
-        sys.stderr.write("junie-ide-relayd: connection failed: %s: %s\n"
+        sys.stderr.write("jb-ide-relayd: connection failed: %s: %s\n"
                          % (type(err).__name__, err))
     finally:
         try:
@@ -2240,8 +2240,8 @@ def main(argv):
     parser.add_argument("--config", default="",
                         help="TOML file naming the MCP tools the sandbox may reach, "
                              "under `allow_tools`; SIGHUP re-reads it "
-                             "(default: $JUNIE_IDE_RELAYD_CONFIG, else "
-                             "$XDG_CONFIG_HOME/junie-sbx/%s)" % CONFIG_BASENAME)
+                             "(default: $JB_IDE_RELAYD_CONFIG, else "
+                             "$XDG_CONFIG_HOME/agent-sbx/%s)" % CONFIG_BASENAME)
     parser.add_argument("--allow-tool", action="append", default=None, metavar="NAME",
                         help="an MCP tool the sandbox may reach, as an exact name or a "
                              "name ending in '*'; repeatable, overriding the config file "
@@ -2264,12 +2264,12 @@ def main(argv):
         # Refused rather than falling back to the defaults: a config file that
         # does not load would otherwise leave a list the operator thinks they
         # replaced.
-        sys.stderr.write("junie-ide-relayd: bad config %s: %s\n" % (config_path, err))
+        sys.stderr.write("jb-ide-relayd: bad config %s: %s\n" % (config_path, err))
         return EX_CONFIG
 
     instances_dir = resolve_instances(args.instances)
     if not os.path.isdir(instances_dir):
-        sys.stderr.write("junie-ide-relayd: no instance directory at %s\n" % instances_dir)
+        sys.stderr.write("jb-ide-relayd: no instance directory at %s\n" % instances_dir)
         return 1
 
     secrets_dir = args.secrets or default_secrets_dir()
@@ -2279,12 +2279,12 @@ def main(argv):
         # hold, and a daemon that started anyway would keep a reach its operator
         # believes it denied.
         for path in exposed_paths:
-            sys.stderr.write("junie-ide-relayd: %s is reachable beyond its owner: %s\n"
+            sys.stderr.write("jb-ide-relayd: %s is reachable beyond its owner: %s\n"
                              % (path, exposed_fix(path)))
         return EX_CONFIG
     if not read_secrets(secrets_dir):
-        sys.stderr.write("junie-ide-relayd: no relay secrets in %s: every relay "
-                         "connection is refused until junie-sbx.sh provisions one\n"
+        sys.stderr.write("jb-ide-relayd: no relay secrets in %s: every relay "
+                         "connection is refused until agent-sbx.sh provisions one\n"
                          % secrets_dir)
 
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -2296,11 +2296,11 @@ def main(argv):
         # Reported rather than raised: a port already in use is an ordinary
         # mistake, and a traceback tells the operator less than the address does.
         listener.close()
-        sys.stderr.write("junie-ide-relayd: cannot listen on 127.0.0.1:%d: %s\n"
+        sys.stderr.write("jb-ide-relayd: cannot listen on 127.0.0.1:%d: %s\n"
                          "  another process holds the port; stop it, or pass "
                          "--port\n" % (args.port, err.strerror or err))
         return 1
-    sys.stderr.write("junie-ide-relayd: listening on 127.0.0.1:%d, instances %s\n"
+    sys.stderr.write("jb-ide-relayd: listening on 127.0.0.1:%d, instances %s\n"
                      % (args.port, instances_dir))
     report_allow(allow_state.patterns, allow_state.source)
     report_allow_rpc(allow_state.methods, allow_state.rpc_source)

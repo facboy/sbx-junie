@@ -2,13 +2,15 @@
 
 set -eu
 
-AGENT="${JUNIE_SBX_AGENT:-junie}"
-SBX_KIT="${JUNIE_SBX_BASE_KIT:-${HOME}/git/sbx-junie/kit}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+AGENT="${AGENT_SBX_AGENT:-junie}"
+SBX_KIT="${AGENT_SBX_BASE_KIT:-${SCRIPT_DIR}/kit}"
 EXTRA_ARGS=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--agent)
-			[[ $# -ge 2 ]] || { echo "junie-sbx: --agent requires a value" >&2; exit 1; }
+			[[ $# -ge 2 ]] || { echo "agent-sbx: --agent requires a value" >&2; exit 1; }
 			AGENT="$2"
 			shift 2
 			;;
@@ -17,7 +19,7 @@ while [[ $# -gt 0 ]]; do
 			shift
 			;;
 		--base-kit)
-			[[ $# -ge 2 ]] || { echo "junie-sbx: --base-kit requires a value" >&2; exit 1; }
+			[[ $# -ge 2 ]] || { echo "agent-sbx: --base-kit requires a value" >&2; exit 1; }
 			SBX_KIT="$2"
 			shift 2
 			;;
@@ -31,7 +33,7 @@ while [[ $# -gt 0 ]]; do
 			break
 			;;
 		*)
-			echo "junie-sbx: unknown argument: $1" >&2
+			echo "agent-sbx: unknown argument: $1" >&2
 			exit 1
 			;;
 	esac
@@ -41,14 +43,14 @@ case "${AGENT}" in
 	agy) AGENT="antigravity" ;;
 	junie | antigravity) ;;
 	*)
-		echo "junie-sbx: --agent wants junie or antigravity (or agy), not '${AGENT}'" >&2
+		echo "agent-sbx: --agent wants junie or antigravity (or agy), not '${AGENT}'" >&2
 		exit 1
 		;;
 esac
 
-SBX_MIXIN="${HOME}/git/sbx-junie/${AGENT}-mixin"
+SBX_MIXIN="${SCRIPT_DIR}/${AGENT}-mixin"
 
-CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}/junie-sbx"
+CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}/agent-sbx"
 SBX_STATE_DIR="${CONFIG_HOME}/sbx-state"
 DOT_JUNIE_RO="${CONFIG_HOME}/junie_ro/_junie"
 DOT_GEMINI_RO="${CONFIG_HOME}/gemini_ro/_gemini"
@@ -93,22 +95,26 @@ OV_ROOT="${PROJ_DIR}/overlays"
 LEGACY_DIR="${SBX_STATE_DIR}/${PROJ}"
 if [[ -d "${LEGACY_DIR}" && ! -e "${PROJ_DIR}" ]]; then
 	if grep -qF " ${LEGACY_DIR}/" /proc/self/mounts 2> /dev/null; then
-		echo "junie-sbx: leaving ${LEGACY_DIR} in place: an overlay under it is" >&2
+		echo "agent-sbx: leaving ${LEGACY_DIR} in place: an overlay under it is" >&2
 		echo "  still mounted, so its sessions start fresh in ${PROJ_DIR}" >&2
 	elif ! mv "${LEGACY_DIR}" "${PROJ_DIR}" 2> /dev/null; then
-		echo "junie-sbx: could not move ${LEGACY_DIR} to ${PROJ_DIR}," >&2
+		echo "agent-sbx: could not move ${LEGACY_DIR} to ${PROJ_DIR}," >&2
 		echo "  so this run starts from a fresh state directory" >&2
 	fi
 fi
 
 # Per-project settings: which of the host's tool trees this project's sandbox
 # gets, and the host paths it mounts beyond them. They come from
-# `.junie/sbx.toml` in the project directory, as `uv` and `pnpm` booleans and a
-# `mounts` list of host paths; the booleans default to on and the list to empty.
-# `JUNIE_SBX_UV` and `JUNIE_SBX_PNPM` override the booleans for a single run.
-# Node and the Playwright browsers follow pnpm: the tree pnpm runs on and the
-# browsers it drives go with it.
-CONFIG_FILE="${PWD}/.junie/sbx.toml"
+# `.sbx/config.toml` (or legacy `.junie/sbx.toml`) in the project directory, as
+# `uv` and `pnpm` booleans and a `mounts` list of host paths; the booleans
+# default to on and the list to empty. `AGENT_SBX_UV` and `AGENT_SBX_PNPM`
+# override the booleans for a single run. Node and the Playwright browsers follow
+# pnpm: the tree pnpm runs on and the browsers it drives go with it.
+CONFIG_FILE="${PWD}/.sbx/config.toml"
+if [[ ! -f "${CONFIG_FILE}" && -f "${PWD}/.junie/sbx.toml" ]]; then
+	CONFIG_FILE="${PWD}/.junie/sbx.toml"
+	echo "agent-sbx: .junie/sbx.toml is deprecated; move it to .sbx/config.toml" >&2
+fi
 UV_ON=1
 PNPM_ON=1
 CUSTOM_MOUNTS=()
@@ -118,7 +124,7 @@ switch_value() {
 		1 | true | yes | on) echo 1 ;;
 		0 | false | no | off) echo 0 ;;
 		*)
-			echo "junie-sbx: $2 wants true or false, not '$1'" >&2
+			echo "agent-sbx: $2 wants true or false, not '$1'" >&2
 			exit 1
 			;;
 	esac
@@ -136,14 +142,14 @@ read_config_file() {
 		    with open(sys.argv[1], "rb") as handle:
 		        document = tomllib.load(handle)
 		except (OSError, tomllib.TOMLDecodeError) as err:
-		    sys.stderr.write("junie-sbx: %s: %s\n" % (sys.argv[1], err))
+		    sys.stderr.write("agent-sbx: %s: %s\n" % (sys.argv[1], err))
 		    raise SystemExit(1)
 		for name in ("uv", "pnpm"):
 		    if name not in document:
 		        continue
 		    value = document[name]
 		    if not isinstance(value, bool):
-		        sys.stderr.write("junie-sbx: %s wants true or false, not %r\n"
+		        sys.stderr.write("agent-sbx: %s wants true or false, not %r\n"
 		                         % (name, value))
 		        raise SystemExit(1)
 		    print("%s=%d" % (name, value))
@@ -151,7 +157,7 @@ read_config_file() {
 		mounts = document.get("mounts", [])
 		if not isinstance(mounts, list) or not all(isinstance(entry, str)
 		                                           for entry in mounts):
-		    sys.stderr.write("junie-sbx: %s: mounts wants a list of host paths\n"
+		    sys.stderr.write("agent-sbx: %s: mounts wants a list of host paths\n"
 		                     % sys.argv[1])
 		    raise SystemExit(1)
 
@@ -197,23 +203,23 @@ read_config_file() {
 		        json.dump({"project_path": sys.argv[2],
 		                   "mounts": sorted(set(approved + [path]))}, handle)
 		    os.chmod(approvals_path, 0o600)
-		    sys.stderr.write("junie-sbx: approved %s for this project\n" % path)
+		    sys.stderr.write("agent-sbx: approved %s for this project\n" % path)
 
 		granted = [real(entry) for entry in
-		           os.environ.get("JUNIE_SBX_APPROVE_MOUNTS", "").split(os.pathsep)
+		           os.environ.get("AGENT_SBX_APPROVE_MOUNTS", "").split(os.pathsep)
 		           if entry.strip()]
 
 		for entry in mounts:
 		    # An entry naming no path is refused rather than reduced to the
 		    # working directory, which is what `abspath` would make of it.
 		    if "\n" in entry or not entry.strip():
-		        sys.stderr.write("junie-sbx: %s: mounts names %r, which is no host path\n"
+		        sys.stderr.write("agent-sbx: %s: mounts names %r, which is no host path\n"
 		                         % (sys.argv[1], entry))
 		        raise SystemExit(1)
 		    # A bare `:ro` names the marker and no path, which is a different
 		    # mistake from naming one the host does not have.
 		    if entry.endswith(":ro") and not entry[:-3].strip():
-		        sys.stderr.write("junie-sbx: %s: mounts names %r, which is only the "
+		        sys.stderr.write("agent-sbx: %s: mounts names %r, which is only the "
 		                         "read-only marker: give the host path before it\n"
 		                         % (sys.argv[1], entry))
 		        raise SystemExit(1)
@@ -228,14 +234,14 @@ read_config_file() {
 		        stripped_path = os.path.abspath(os.path.expanduser(entry[:-3]))
 		        if os.path.exists(path) and not os.path.exists(stripped_path):
 		            sys.stderr.write(
-		                "junie-sbx: %s: mounts names %r, which is the read-only marker "
+		                "agent-sbx: %s: mounts names %r, which is the read-only marker "
 		                "on %r -- a trailing :ro always means read-only, so a directory "
 		                "whose name ends in one cannot be mounted; rename it\n"
 		                % (sys.argv[1], entry, stripped_path))
 		            raise SystemExit(1)
 		        path, ro = stripped_path, ":ro"
 		    if "\n" in entry or not os.path.exists(path):
-		        sys.stderr.write("junie-sbx: %s: mounts names %r, which is no host path\n"
+		        sys.stderr.write("agent-sbx: %s: mounts names %r, which is no host path\n"
 		                         % (sys.argv[1], entry))
 		        raise SystemExit(1)
 		    # `realpath` after the existence check, so a symlink is judged by
@@ -244,7 +250,7 @@ read_config_file() {
 		    for label, kept in private:
 		        if under(kept, landed) or under(landed, kept):
 		            sys.stderr.write(
-		                "junie-sbx: %s: mounts names %r, which touches %s. That is "
+		                "agent-sbx: %s: mounts names %r, which touches %s. That is "
 		                "never mounted, with or without an approval\n"
 		                % (sys.argv[1], entry, label))
 		            raise SystemExit(1)
@@ -254,10 +260,10 @@ read_config_file() {
 		            approved.append(landed)
 		        if landed not in approved:
 		            sys.stderr.write(
-		                "junie-sbx: %s: mounts names %r, which is outside the project "
+		                "agent-sbx: %s: mounts names %r, which is outside the project "
 		                "and not approved for it.\n"
 		                "  Approve it once for this project with:\n"
-		                "    JUNIE_SBX_APPROVE_MOUNTS=%s junie-sbx.sh\n"
+		                "    AGENT_SBX_APPROVE_MOUNTS=%s agent-sbx.sh\n"
 		                % (sys.argv[1], entry, landed))
 		            raise SystemExit(1)
 		    print("mount=%s%s" % (path, ro))
@@ -275,11 +281,11 @@ if [[ -f "${CONFIG_FILE}" ]]; then
 	done <<< "${settings}"
 fi
 
-if [[ -n "${JUNIE_SBX_UV:-}" ]]; then
-	UV_ON="$(switch_value "${JUNIE_SBX_UV}" "JUNIE_SBX_UV")"
+if [[ -n "${AGENT_SBX_UV:-}" ]]; then
+	UV_ON="$(switch_value "${AGENT_SBX_UV}" "AGENT_SBX_UV")"
 fi
-if [[ -n "${JUNIE_SBX_PNPM:-}" ]]; then
-	PNPM_ON="$(switch_value "${JUNIE_SBX_PNPM}" "JUNIE_SBX_PNPM")"
+if [[ -n "${AGENT_SBX_PNPM:-}" ]]; then
+	PNPM_ON="$(switch_value "${AGENT_SBX_PNPM}" "AGENT_SBX_PNPM")"
 fi
 
 # One secret per project, provisioned here and handed to the sandbox: the host
@@ -442,12 +448,12 @@ merge_overlay() {
 	opts="lowerdir=${lower},upperdir=${base}/upper,workdir=${base}/work"
 	if command -v fuse-overlayfs > /dev/null 2>&1; then
 		fuse-overlayfs -o "${opts}" "${MERGED_PATH}" ||
-			echo "junie-sbx: fuse-overlayfs failed for ${lower}" >&2
+			echo "agent-sbx: fuse-overlayfs failed for ${lower}" >&2
 	elif sudo -n true 2> /dev/null; then
 		sudo -n mount -t overlay overlay -o "${opts}" "${MERGED_PATH}" ||
-			echo "junie-sbx: mount failed for ${lower}" >&2
+			echo "agent-sbx: mount failed for ${lower}" >&2
 	else
-		echo "junie-sbx: cannot overlay ${lower}: install fuse-overlayfs or allow passwordless sudo" >&2
+		echo "agent-sbx: cannot overlay ${lower}: install fuse-overlayfs or allow passwordless sudo" >&2
 	fi
 
 	# Only a mount this call made counts, and only if it is really an overlay:
@@ -455,7 +461,7 @@ merge_overlay() {
 	# with no overlay under it is the lower tree itself.
 	if ! overlay_in_force "${base}" "${MERGED_PATH}"; then
 		OVERLAY_RO=":ro"
-		echo "junie-sbx: ${lower} has no overlay, so it is mounted read-only:" >&2
+		echo "agent-sbx: ${lower} has no overlay, so it is mounted read-only:" >&2
 		echo "  writes there fail instead of being layered over the tree below." >&2
 		echo "  Install fuse-overlayfs (or allow passwordless sudo) to make it writable." >&2
 	fi
@@ -491,19 +497,19 @@ overlay_in_force() {
 }
 
 # Each agent home links instructions and shared host config out of the
-# read-only views `setup-junie-sbx.sh` mounts. An empty view mounts without
+# read-only views `setup-agent-sbx.sh` mounts. An empty view mounts without
 # complaint and leaves the sandbox with none of them, so an unfinished setup
 # is reported here rather than mounted.
 if [[ "${AGENT}" == "junie" ]]; then
 	if [[ -z "$(ls -A "${DOT_JUNIE_RO}" 2> /dev/null)" ]]; then
-		echo "junie-sbx: ${DOT_JUNIE_RO} is empty or missing; run setup-junie-sbx.sh" >&2
+		echo "agent-sbx: ${DOT_JUNIE_RO} is empty or missing; run setup-agent-sbx.sh" >&2
 		exit 1
 	fi
 	init_junie_home
 else
 	if [[ -z "$(ls -A "${DOT_JUNIE_RO}" 2> /dev/null)" &&
 		-z "$(ls -A "${DOT_GEMINI_RO}" 2> /dev/null)" ]]; then
-		echo "junie-sbx: ${DOT_JUNIE_RO} and ${DOT_GEMINI_RO} are empty or missing; run setup-junie-sbx.sh" >&2
+		echo "agent-sbx: ${DOT_JUNIE_RO} and ${DOT_GEMINI_RO} are empty or missing; run setup-agent-sbx.sh" >&2
 		exit 1
 	fi
 	init_gemini_home
@@ -596,15 +602,15 @@ if [[ ${#CUSTOM_MOUNTS[@]} -gt 0 ]]; then
 fi
 
 # Only the variables a mounted tree needs reach the sandbox: with a switch off
-# its paths are absent, which is what leaves `junie-init.sh` linking nothing from
+# its paths are absent, which is what leaves `agent-init.sh` linking nothing from
 # it. The resolved switches themselves always go, so the startup script knows
 # which trees the sandbox was given.
 ENVS=(
 	--env "USER_HOME=${HOME}"
-	--env "JUNIE_IDE_RELAY_SECRET=${RELAY_SECRET}"
-	--env "JUNIE_IDE_HOST_DIR=${HOME}/.junie/instances"
-	--env "JUNIE_SBX_UV=${UV_ON}"
-	--env "JUNIE_SBX_PNPM=${PNPM_ON}"
+	--env "JB_IDE_RELAY_SECRET=${RELAY_SECRET}"
+	--env "JB_IDE_HOST_DIR=${HOME}/.junie/instances"
+	--env "AGENT_SBX_UV=${UV_ON}"
+	--env "AGENT_SBX_PNPM=${PNPM_ON}"
 	--env "SBX_AGENT=${AGENT}"
 )
 if [[ "${AGENT}" == "junie" ]]; then
@@ -625,30 +631,30 @@ fi
 if [[ "${PNPM_ON}" == 1 ]]; then
 	ENVS+=(
 		--env "PNPM_HOME=${PNPM_MERGED}"
-		--env "JUNIE_PNPM_STORE=${PNPM_MERGED}/store"
-		--env "JUNIE_PNPM_CACHE=${PNPM_CACHE_MERGED}"
+		--env "AGENT_PNPM_STORE=${PNPM_MERGED}/store"
+		--env "AGENT_PNPM_CACHE=${PNPM_CACHE_MERGED}"
 		--env "PLAYWRIGHT_BROWSERS_PATH=${PW_CACHE_MERGED}"
 	)
 fi
 
-# The provider and model the CLI runs with. `JUNIE_SBX_PROVIDER` and
-# `JUNIE_SBX_MODEL` override them. Naming a provider other than the default
+# The provider and model the CLI runs with. `AGENT_SBX_PROVIDER` and
+# `AGENT_SBX_MODEL` override them. Naming a provider other than the default
 # drops the model pin with it, since the deepseek model belongs to that default:
-# `JUNIE_SBX_PROVIDER=` leaves the provider to the CLI, which is what makes the
+# `AGENT_SBX_PROVIDER=` leaves the provider to the CLI, which is what makes the
 # kit's credentials -- a `JUNIE_API_KEY` or a key the proxy injects -- the ones
 # used.
 if [[ "${AGENT}" == "junie" ]]; then
-	PROVIDER="${JUNIE_SBX_PROVIDER-ollama}"
-	if [[ -n "${JUNIE_SBX_MODEL+set}" ]]; then
-		MODEL="${JUNIE_SBX_MODEL}"
+	PROVIDER="${AGENT_SBX_PROVIDER-ollama}"
+	if [[ -n "${AGENT_SBX_MODEL+set}" ]]; then
+		MODEL="${AGENT_SBX_MODEL}"
 	elif [[ "${PROVIDER}" == "ollama" ]]; then
 		MODEL="deepseek-v4.1-flash:cloud"
 	else
 		MODEL=""
 	fi
 else
-	PROVIDER="${JUNIE_SBX_PROVIDER-}"
-	MODEL="${JUNIE_SBX_MODEL-}"
+	PROVIDER="${AGENT_SBX_PROVIDER-}"
+	MODEL="${AGENT_SBX_MODEL-}"
 fi
 RUN_ARGS=(run --kit "${SBX_MIXIN}")
 if [[ -n "${PROVIDER}" ]]; then

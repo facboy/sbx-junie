@@ -18,27 +18,27 @@ export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"
 
 # Junie's own state follows Junie Home, so the relay's bookkeeping does too.
 junie_home="${JUNIE_HOME:-/home/agent/.junie}"
-records_dir="$junie_home/ide-relay"
-watcher_pidfile="$junie_home/ide-relay.pid"
+records_dir="$junie_home/jb-ide-relay"
+watcher_pidfile="$junie_home/jb-ide-relay.pid"
 
 # The instance directory does NOT follow Junie Home: the CLI resolves it from
 # the `junie.instances.dir` system property, else `user.home/.junie/instances`,
 # and never consults JUNIE_HOME. Publishing under Junie Home therefore leaves
 # `/ide` reporting no IDE whenever JUNIE_HOME is set, so this names the path the
-# CLI reads. JUNIE_IDE_INSTANCES_DIR tracks a `-Djunie.instances.dir` override.
-instances_dir="${JUNIE_IDE_INSTANCES_DIR:-/home/agent/.junie/instances}"
-host_dir="${JUNIE_IDE_HOST_DIR:-}"
-ide_host="${JUNIE_IDE_HOST:-host.docker.internal}"
-relay_port="${JUNIE_IDE_RELAY_PORT:-27183}"
-relay_span="${JUNIE_IDE_RELAY_PORT_SPAN:-20}"
-if [ -n "${JUNIE_IDE_ENDPOINT:-}" ]; then
-	endpoint="$JUNIE_IDE_ENDPOINT"
-elif [ -f "/home/agent/.local/bin/junie-ide-relay-endpoint.py" ]; then
-	endpoint="/home/agent/.local/bin/junie-ide-relay-endpoint.py"
+# CLI reads. JB_IDE_INSTANCES_DIR tracks a `-Djunie.instances.dir` override.
+instances_dir="${JB_IDE_INSTANCES_DIR:-/home/agent/.junie/instances}"
+host_dir="${JB_IDE_HOST_DIR:-}"
+ide_host="${JB_IDE_HOST:-host.docker.internal}"
+relay_port="${JB_IDE_RELAY_PORT:-27183}"
+relay_span="${JB_IDE_RELAY_PORT_SPAN:-20}"
+if [ -n "${JB_IDE_ENDPOINT:-}" ]; then
+	endpoint="$JB_IDE_ENDPOINT"
+elif [ -f "/home/agent/.local/bin/jb-ide-relay-endpoint.py" ]; then
+	endpoint="/home/agent/.local/bin/jb-ide-relay-endpoint.py"
 else
-	endpoint="/usr/local/share/junie-sbx/junie-ide-relay-endpoint.py"
+	endpoint="/usr/local/share/agent-sbx/jb-ide-relay-endpoint.py"
 fi
-interval="${JUNIE_IDE_WATCH_INTERVAL:-10}"
+interval="${JB_IDE_WATCH_INTERVAL:-10}"
 
 # The field separator of the lists below, held in a variable so neither the `IFS`
 # value nor a pattern depends on an invisible byte in this file. A formatter, an
@@ -47,13 +47,13 @@ interval="${JUNIE_IDE_WATCH_INTERVAL:-10}"
 # and the stale-endpoint pass would kill every live endpoint on every tick.
 tab=$(printf '\t')
 
-# The secret `junie-sbx.sh` provisioned this sandbox with, for the project it
+# The secret `agent-sbx.sh` provisioned this sandbox with, for the project it
 # holds. Every preamble carries it, and the host daemon splices a connection only
 # when it matches the project of the IDE the digest names -- which is what stops
 # one sandbox from reaching another project's IDE on the shared loopback port.
 # Handed to the endpoints through the environment so it stays out of the process
 # list. Absent, this publishes nothing: a preamble without it is refused.
-secret="${JUNIE_IDE_RELAY_SECRET:-}"
+secret="${JB_IDE_RELAY_SECRET:-}"
 
 watch=0
 case "${1:-}" in
@@ -63,18 +63,18 @@ esac
 command -v python3 >/dev/null 2>&1 || exit 0
 [ -f "$endpoint" ] || exit 0
 if [ -z "$secret" ]; then
-	echo "junie-ide-relay: JUNIE_IDE_RELAY_SECRET is unset, so the host daemon" \
-		"would refuse every preamble: start the sandbox through junie-sbx.sh" >&2
+	echo "jb-ide-relay: JB_IDE_RELAY_SECRET is unset, so the host daemon" \
+		"would refuse every preamble: start the sandbox through agent-sbx.sh" >&2
 	exit 0
 fi
-export JUNIE_IDE_RELAY_SECRET="$secret"
+export JB_IDE_RELAY_SECRET="$secret"
 
 # The sandbox's own project is its writable workspace mount, which `sbx create`
 # places at the host's path. A host IDE can have several projects open, one
 # instance file each, and Junie picks an IDE by project path -- so an instance
 # file for any other project would offer it an IDE with a different project
-# open. JUNIE_IDE_PROJECT wins when set, for a project mounted elsewhere.
-sandbox_project="${JUNIE_IDE_PROJECT:-}"
+# open. JB_IDE_PROJECT wins when set, for a project mounted elsewhere.
+sandbox_project="${JB_IDE_PROJECT:-}"
 if [ -z "$sandbox_project" ]; then
 	while read -r _ mount_point mount_type mount_options _; do
 		[ "$mount_type" = virtiofs ] || continue
@@ -89,11 +89,11 @@ fi
 
 # Locate the host's instance directory. `sbx create` mounts an extra read-only
 # workspace at the path the host named, so this arrives as the host's own
-# `$HOME/.junie/instances`. JUNIE_IDE_HOST_DIR wins when set. That directory is
+# `$HOME/.junie/instances`. JB_IDE_HOST_DIR wins when set. That directory is
 # empty until the IDE plugin first runs, so a mount without instance files is
 # still the one wanted; the sandbox's own project is excluded by path.
 find_host_dir() {
-	[ -n "${JUNIE_IDE_HOST_DIR:-}" ] && { printf '%s\n' "$JUNIE_IDE_HOST_DIR"; return 0; }
+	[ -n "${JB_IDE_HOST_DIR:-}" ] && { printf '%s\n' "$JB_IDE_HOST_DIR"; return 0; }
 	while read -r _ mount_point mount_type mount_options _; do
 		[ "$mount_type" = virtiofs ] || continue
 		case ",$mount_options," in *,ro,*) ;; *) continue ;; esac
@@ -126,7 +126,7 @@ is_our_endpoint() {
 	[ -r "/proc/$endpoint_pid/cmdline" ] || return 1
 	endpoint_argv=$(tr '\0' '\n' <"/proc/$endpoint_pid/cmdline" 2>/dev/null) || return 1
 	case $endpoint_argv in
-	*'junie-ide-relay-endpoint.py'*) ;;
+	*'jb-ide-relay-endpoint.py'*) ;;
 	*) return 1 ;;
 	esac
 	[ "$(printf '%s\n' "$endpoint_argv" | argument_after --digest)" = "$endpoint_digest" ] || return 1
@@ -152,7 +152,7 @@ is_our_endpoint() {
 # Antigravity's mcp_config.json (`jetbrains-ide`), preserving any existing
 # servers such as `mcp-gateway`.
 sync_antigravity_mcp_config() {
-	mcp_config="${JUNIE_IDE_MCP_CONFIG:-}"
+	mcp_config="${JB_IDE_MCP_CONFIG:-}"
 	if [ -z "$mcp_config" ]; then
 		if [ -n "${GEMINI_HOME:-}" ]; then
 			mcp_config="$GEMINI_HOME/config/mcp_config.json"
@@ -295,7 +295,7 @@ stale_daemon_reported=0
 # directory is already longer than that, so this sits beside the other session
 # sockets under /tmp rather than in the records directory.
 pair_path_for_digest() {
-	printf '%s/junie-ide-pair-%s.sock\n' "${JUNIE_IDE_PAIR_DIR:-/tmp}" "$1"
+	printf '%s/jb-ide-pair-%s.sock\n' "${JB_IDE_PAIR_DIR:-/tmp}" "$1"
 }
 
 # Echo "<address> <pid>" for an endpoint already running for digest $1 of kind
@@ -312,7 +312,7 @@ endpoint_for_digest() {
 		[ -r "/proc/$endpoint_pid/cmdline" ] || continue
 		endpoint_argv=$(tr '\0' '\n' <"/proc/$endpoint_pid/cmdline" 2>/dev/null) || continue
 		case $endpoint_argv in
-		*'junie-ide-relay-endpoint.py'*) ;;
+		*'jb-ide-relay-endpoint.py'*) ;;
 		*) continue ;;
 		esac
 		[ "$(printf '%s\n' "$endpoint_argv" | argument_after --digest)" = "$endpoint_digest" ] || continue
@@ -356,7 +356,7 @@ import os, socket, sys
 try:
     conn = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5)
     preamble = "JUNIE-RELAY 1 mcp-port %s %s\n" % (
-        sys.argv[3], os.environ["JUNIE_IDE_RELAY_SECRET"])
+        sys.argv[3], os.environ["JB_IDE_RELAY_SECRET"])
     conn.sendall(preamble.encode())
     sys.stdout.write(conn.recv(64).decode("ascii", "replace"))
 except Exception:
@@ -585,7 +585,7 @@ relay_pass() {
 	if [ "$version" -lt "$required_daemon_version" ]; then
 		if [ "$stale_daemon_reported" = 0 ]; then
 			stale_daemon_reported=1
-			echo "junie-ide-relay: the host junie-ide-relayd speaks protocol" \
+			echo "jb-ide-relay: the host jb-ide-relayd speaks protocol" \
 				"$version, this relay needs $required_daemon_version:" \
 				"it has no secret check, so nothing is relayed until it is" \
 				"restarted" >&2
@@ -820,7 +820,7 @@ is_our_watcher() {
 	[ -r "/proc/$1/cmdline" ] || return 1
 	watcher_argv=$(tr '\0' '\n' <"/proc/$1/cmdline" 2>/dev/null) || return 1
 	case $watcher_argv in
-	*'junie-ide-relay.sh'*) ;;
+	*'jb-ide-relay.sh'*) ;;
 	*) return 1 ;;
 	esac
 	printf '%s\n' "$watcher_argv" | grep -qx -- '--watch'

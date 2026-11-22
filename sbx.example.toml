@@ -1,6 +1,6 @@
-# Example of a project's `.junie/sbx.toml`, which `junie-sbx.sh` reads from the
+# Example of a project's `.sbx/config.toml`, which `agent-sbx.sh` reads from the
 # directory it runs in. Every key is optional: without the file the sandbox gets
-# both tool trees and no extra mounts. Copy this to `<project>/.junie/sbx.toml`.
+# both tool trees and no extra mounts. Copy this to `<project>/.sbx/config.toml`.
 
 # Which of the host's tool trees the sandbox gets, at their host paths. `pnpm`
 # also governs node and the Playwright browsers, which that tool chain needs.

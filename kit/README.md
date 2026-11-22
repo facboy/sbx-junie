@@ -7,17 +7,17 @@ Rather than baking an agent binary into the image, this workload provides the sh
 - `docker/sandbox-templates:shell-docker` (standard sandbox toolchain plus an in-sandbox Docker engine via `com.docker.sandbox/dockerd@1` and `com.docker.sandboxes.start-docker="true"`).
 - System libraries and DRI drivers required by host-mounted Playwright browsers (`chromium`, `firefox`, `webkit`) plus `fonts-dejavu-core` for terminal UI rendering ([`kit.dockerfile`](kit.dockerfile)).
 - `LANG=C.UTF-8`, `LC_ALL=C.UTF-8`, and `PATH="/home/agent/.local/bin:${PATH}"`.
-- `/usr/local/bin/sbx-entrypoint`, which dispatches on `SBX_AGENT` (`junie`, `antigravity`/`agy`, or `bash`/`sh`) or falls back to whichever host CLI `junie-init.sh` linked.
+- `/usr/local/bin/sbx-entrypoint`, which dispatches on `SBX_AGENT` (`junie`, `antigravity`/`agy`, or `bash`/`sh`) or falls back to whichever host CLI `agent-init.sh` linked.
 
 The declarations live in [`kit.yaml`](kit.yaml) and the companion recipe in [`kit.dockerfile`](kit.dockerfile).
 
 ## Usage
 
-Run via [`../junie-sbx.sh`](../junie-sbx.sh), which prepares host mounts and overlays and composes `./kit` with either [`../junie-mixin`](../junie-mixin) or [`../antigravity-mixin`](../antigravity-mixin):
+Run via [`../agent-sbx.sh`](../agent-sbx.sh), which prepares host mounts and overlays and composes `./kit` with either [`../junie-mixin`](../junie-mixin) or [`../antigravity-mixin`](../antigravity-mixin):
 
 ```console
-~/git/sbx-junie/junie-sbx.sh                # Junie (default)
-~/git/sbx-junie/junie-sbx.sh --agent agy    # Antigravity
+~/git/sbx-junie/agent-sbx.sh                # Junie (default)
+~/git/sbx-junie/agent-sbx.sh --agent agy    # Antigravity
 ```
 
 To build the workload image locally:
@@ -37,14 +37,14 @@ the sandbox's own loopback where no IDE runs, so the mixins bridge the two with 
 That directory does not follow `JUNIE_HOME`: the CLI resolves it from the `junie.instances.dir`
 system property if set, and otherwise from `user.home` (a JVM property, not `$HOME`), never from
 Junie Home. A sandbox given a custom `JUNIE_HOME` still reads `/home/agent/.junie/instances`, which
-is why `junie-ide-relay.sh` publishes there and takes `JUNIE_IDE_INSTANCES_DIR` for the property's
+is why `jb-ide-relay.sh` publishes there and takes `JB_IDE_INSTANCES_DIR` for the property's
 override. Set that variable — don't move `JUNIE_HOME` — to relocate the files.
 
-- **On the host**, `bin/junie-ide-relayd` — at the root of this repo, since nothing in it ships
+- **On the host**, `bin/jb-ide-relayd` — at the root of this repo, since nothing in it ships
   inside the kit — listens on one fixed loopback port (`27183`) and splices each incoming connection
   to the IDE that the connection names.
-- **In the sandbox**, `junie-ide-relay.sh` runs at every sandbox start from `/usr/local/share/junie-sbx/`
-  (and is also linked into `/home/agent/.local/bin/` by `junie-init.sh`). It opens a loopback
+- **In the sandbox**, `jb-ide-relay.sh` runs at every sandbox start from `/usr/local/share/agent-sbx/`
+  (and is also linked into `/home/agent/.local/bin/` by `agent-init.sh`). It opens a loopback
   endpoint for the project the sandbox holds, forwards it to that one host port, and writes an
   instance file naming the endpoint's port and pid — Junie only accepts an endpoint whose pid is a
   live process in the sandbox. A second copy runs as a watcher and repeats that pass, so an IDE you
@@ -55,7 +55,7 @@ override. Set that variable — don't move `JUNIE_HOME` — to relocate the file
   start to read.
 
 The two are joined by a one-line preamble: the sandbox endpoint opens each connection with the
-project's digest and the secret `junie-sbx.sh` provisioned for that project, and the host daemon
+project's digest and the secret `agent-sbx.sh` provisioned for that project, and the host daemon
 answers by resolving that digest against the host's instance files — after checking the secret
 against the project the digest resolves to. The IDE's own ephemeral port is therefore never dialled
 from the sandbox and never appears in the allowlist — the relay only ever dials the daemon's fixed
@@ -66,10 +66,10 @@ Loopback is shared with every other local process, so the port alone is no bound
 and it is per project. A connection naming another project's digest — including another sandbox's —
 is refused at the daemon rather than spliced to that project's IDE, and a local process with no
 secret reaches nothing at all. Records live under
-`${XDG_CONFIG_HOME:-~/.config}/junie-sbx/relay-secrets`, one JSON file per project naming its path
+`${XDG_CONFIG_HOME:-~/.config}/agent-sbx/relay-secrets`, one JSON file per project naming its path
 and secret, readable only by their owner; the daemon re-reads them on every connection, so a project
 provisioned after the daemon started needs no restart. A host with no records relays nothing, and
-`junie-sbx.sh` writes one for the project it is about to run — reusing an existing secret, since a
+`agent-sbx.sh` writes one for the project it is about to run — reusing an existing secret, since a
 new one would leave a running sandbox unable to relay.
 
 A secret is only a credential while it is yours alone. The daemon therefore refuses to start while a
@@ -96,7 +96,7 @@ session token from the `PairReply`. That path is on the host, so the file publis
 would name a socket nothing there can dial, which the CLI reports as `Pairing failed: No such file or
 directory` in place of a connection.
 
-The same relay carries it. `junie-ide-relay.sh` binds a socket of its own for the project, under
+The same relay carries it. `jb-ide-relay.sh` binds a socket of its own for the project, under
 `/tmp` because an `AF_UNIX` path is bounded at about a hundred bytes and the per-project state
 directory is longer than that, and publishes that path in the instance file in place of the host's.
 Its endpoint is started with `--unix PATH --pair`, so each connection opens with
@@ -120,12 +120,12 @@ notice. The same relay carries it:
   <digest> <secret>` splices to the server; `JUNIE-RELAY 1 mcp-port <digest> <secret>` answers with
   the port, `none` when the plugin names no built-in server, `gone` when the IDE behind the digest is
   not running, or `unknown` when the plugin did not answer.
-- `junie-ide-relay.sh` asks for that port on every pass and starts an endpoint bound to it, marked
+- `jb-ide-relay.sh` asks for that port on every pass and starts an endpoint bound to it, marked
   `--mcp` so its preamble names the server rather than the RPC. The endpoint owns the port outright,
   on `127.0.0.1` and `::1` alike: `localhost` resolves to the IPv6 loopback first, and a listener on
   one family alone leaves every connection waiting on a refused attempt on the other.
 - For Antigravity (`antigravity-mixin`), whenever an active MCP mirror port is running (and `GEMINI_HOME`,
-  `~/.gemini`, or `JUNIE_IDE_MCP_CONFIG` is present), `junie-ide-relay.sh` registers or updates
+  `~/.gemini`, or `JUNIE_IDE_MCP_CONFIG` is present), `jb-ide-relay.sh` registers or updates
   `mcpServers.jetbrains-ide` (`{"serverUrl": "http://localhost:<port>/stream"}`) in
   `mcp_config.json` while preserving other servers such as `mcp-gateway`, and removes the entry when
   no IDE/daemon is running.
@@ -174,10 +174,10 @@ notice. The same relay carries it:
   open stream suspends the daemon's idle budget, so a quiet session is not cut while the agent
   thinks; a session with no stream open is closed once it has seen no traffic for that budget.
 - The list itself comes from a TOML config file at
-  `${XDG_CONFIG_HOME:-~/.config}/junie-sbx/relayd.toml` — one host-wide file, since the daemon
+  `${XDG_CONFIG_HOME:-~/.config}/agent-sbx/relayd.toml` — one host-wide file, since the daemon
   serves every sandbox — written as `allow_tools = ["apply_patch", "get_*"]`. The daemon needs no
   dependency beyond `python3`, and an absent file leaves the built-in list in force. `--config PATH`
-  and `$JUNIE_IDE_RELAYD_CONFIG` point somewhere else, `--allow-tool NAME` (exact, or a name ending in
+  and `$JB_IDE_RELAYD_CONFIG` point somewhere else, `--allow-tool NAME` (exact, or a name ending in
   `*`) overrides the file, and `--no-tool-filter` relays unfiltered. `SIGHUP` re-reads it, so a
   change needs no restart; see [the host steps](../README.md#connecting-to-an-ide-on-the-host).
 
@@ -216,7 +216,7 @@ argument itself, on the host, which is the only process that resolves it the way
   there rather than refusing everything.
 
 The table of which parameter each tool carries a path in lives beside the allowlist in
-`bin/junie-ide-relayd`. `tests/test_relayd.py` fails when a tool whose schema has a path-like
+`bin/jb-ide-relayd`. `tests/test_relayd.py` fails when a tool whose schema has a path-like
 parameter is missing from it, so a tool a later IDE build adds stops the suite rather than the gate.
 
 ### RPC methods
@@ -280,8 +280,8 @@ and `fonts-dejavu-core`, and sets `/usr/local/bin/sbx-entrypoint` so the same ba
 can boot `junie`, `agy --dangerously-skip-permissions`, or `bash -l` depending on `SBX_AGENT`
 and which host CLI is linked.
 
-The CLI binaries themselves are never baked into the image — `junie-sbx.sh` mounts
-`~/.local/bin` (and `~/.local/share/junie` for Junie) read-only, and `junie-init.sh`
+The CLI binaries themselves are never baked into the image — `agent-sbx.sh` mounts
+`~/.local/bin` (and `~/.local/share/junie` for Junie) read-only, and `agent-init.sh`
 links them into `/home/agent/.local/bin` at startup. Updating `junie` or `agy` on the host
 takes effect immediately on the next run without rebuilding any image.
 
@@ -291,8 +291,8 @@ that runs the CLI on a PTY of its own and hands it whole input sequences only (s
 
 ## Cleanup
 
-Inside the sandbox, `junie-ide-relay.sh` leaves endpoints and instance files under
+Inside the sandbox, `jb-ide-relay.sh` leaves endpoints and instance files under
 `JUNIE_HOME/ide-relay/` and `/home/agent/.junie/instances`, and (when Antigravity state is
 present) a `jetbrains-ide` entry in `mcp_config.json`. Removing the per-project state
-directory under `${XDG_CONFIG_HOME:-~/.config}/junie-sbx/sbx-state/` clears `_junie/`,
+directory under `${XDG_CONFIG_HOME:-~/.config}/agent-sbx/sbx-state/` clears `_junie/`,
 `_gemini/`, and `overlays/`.

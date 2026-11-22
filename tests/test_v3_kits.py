@@ -29,9 +29,9 @@ class SharedMixinScriptsTest(unittest.TestCase):
     def test_junie_mixin_scripts_match_kit_bin(self):
         mixin_bin = ROOT / "junie-mixin" / "files" / "home" / ".local" / "bin"
         for name in (
-            "junie-init.sh",
-            "junie-ide-relay.sh",
-            "junie-ide-relay-endpoint.py",
+            "agent-init.sh",
+            "jb-ide-relay.sh",
+            "jb-ide-relay-endpoint.py",
             "junie-tty-filter.sh",
             "junie-tty-filter.py",
         ):
@@ -40,7 +40,7 @@ class SharedMixinScriptsTest(unittest.TestCase):
 
     def test_antigravity_mixin_scripts_match_kit_bin(self):
         mixin_bin = ROOT / "antigravity-mixin" / "files" / "home" / ".local" / "bin"
-        for name in ("junie-init.sh", "junie-ide-relay.sh", "junie-ide-relay-endpoint.py"):
+        for name in ("agent-init.sh", "jb-ide-relay.sh", "jb-ide-relay-endpoint.py"):
             with self.subTest(name=name):
                 self.assertEqual((mixin_bin / name).read_bytes(), (KIT_BIN / name).read_bytes())
 
@@ -115,7 +115,7 @@ class AntigravityMcpRelaySyncTest(unittest.TestCase):
         self.addCleanup(self.daemon.close)
 
     def _kill_recorded_endpoints(self):
-        records_dir = self.junie_home / "ide-relay"
+        records_dir = self.junie_home / "jb-ide-relay"
         if not records_dir.is_dir():
             return
         for rec in records_dir.iterdir():
@@ -133,18 +133,18 @@ class AntigravityMcpRelaySyncTest(unittest.TestCase):
         env.update({
             "JUNIE_HOME": str(self.junie_home),
             "GEMINI_HOME": str(self.gemini_home),
-            "JUNIE_IDE_INSTANCES_DIR": str(self.instances_dir),
-            "JUNIE_IDE_HOST_DIR": str(self.host_dir),
-            "JUNIE_IDE_HOST": "127.0.0.1",
-            "JUNIE_IDE_RELAY_PORT": str(self.daemon.port),
-            "JUNIE_IDE_ENDPOINT": str(KIT_BIN / "junie-ide-relay-endpoint.py"),
-            "JUNIE_IDE_PROJECT": str(self.project),
-            "JUNIE_IDE_PAIR_DIR": str(self.pair_dir),
-            "JUNIE_IDE_MCP_CONFIG": str(self.mcp_config),
-            "JUNIE_IDE_RELAY_SECRET": "testsecret",
+            "JB_IDE_INSTANCES_DIR": str(self.instances_dir),
+            "JB_IDE_HOST_DIR": str(self.host_dir),
+            "JB_IDE_HOST": "127.0.0.1",
+            "JB_IDE_RELAY_PORT": str(self.daemon.port),
+            "JB_IDE_ENDPOINT": str(KIT_BIN / "jb-ide-relay-endpoint.py"),
+            "JB_IDE_PROJECT": str(self.project),
+            "JB_IDE_PAIR_DIR": str(self.pair_dir),
+            "JB_IDE_MCP_CONFIG": str(self.mcp_config),
+            "JB_IDE_RELAY_SECRET": "testsecret",
         })
         return subprocess.run(
-            ["sh", str(KIT_BIN / "junie-ide-relay.sh")],
+            ["sh", str(KIT_BIN / "jb-ide-relay.sh")],
             cwd=self.project,
             env=env,
             capture_output=True,
@@ -206,7 +206,7 @@ class SetupGeminiBindfsTest(unittest.TestCase):
             home = base / "home"
             (home / ".gemini").mkdir(parents=True)
             config = base / "config"
-            junie_view = config / "junie-sbx" / "junie_ro" / "_junie"
+            junie_view = config / "agent-sbx" / "junie_ro" / "_junie"
             junie_view.mkdir(parents=True)
 
             bindir = base / "bin"
@@ -224,11 +224,11 @@ class SetupGeminiBindfsTest(unittest.TestCase):
                 "XDG_CONFIG_HOME": str(config),
                 "PATH": "%s:/usr/bin:/bin" % bindir,
                 "BINDFS_LOG": str(log),
-                "JUNIE_SBX_KEEP_SSH_AGENT": "1",
-                "JUNIE_SBX_NO_CLIPBOARD": "1",
+                "AGENT_SBX_KEEP_SSH_AGENT": "1",
+                "AGENT_SBX_NO_CLIPBOARD": "1",
             }
             done = subprocess.run(
-                ["bash", str(ROOT / "setup-junie-sbx.sh")],
+                ["bash", str(ROOT / "setup-agent-sbx.sh")],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -237,7 +237,7 @@ class SetupGeminiBindfsTest(unittest.TestCase):
             calls = log.read_text()
             self.assertIn("-r --no-allow-other --resolve-symlinks", calls)
             self.assertIn(str(home / ".gemini"), calls)
-            self.assertIn(str(config / "junie-sbx" / "gemini_ro" / "_gemini"), calls)
+            self.assertIn(str(config / "agent-sbx" / "gemini_ro" / "_gemini"), calls)
 
 
 if __name__ == "__main__":

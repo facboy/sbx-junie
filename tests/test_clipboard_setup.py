@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "setup-junie-sbx.sh"
+SCRIPT = ROOT / "setup-agent-sbx.sh"
 
 # Answers `settings get` from STUB_CLIPBOARD and records every call.
 STUB = """#!/bin/sh
@@ -42,7 +42,7 @@ class ClipboardSetupTest(unittest.TestCase):
         self.home = base / "home"
         self.config = base / "config"
 
-        view = self.config / "junie-sbx" / "junie_ro" / "_junie"
+        view = self.config / "agent-sbx" / "junie_ro" / "_junie"
         view.mkdir(parents=True)
         (view / "AGENTS.md").write_text("stub\n")
 
@@ -63,7 +63,7 @@ class ClipboardSetupTest(unittest.TestCase):
             "XDG_CONFIG_HOME": str(self.config),
             "PATH": "%s:/usr/bin:/bin" % self.bindir,
             "SBX_LOG": str(self.log),
-            "JUNIE_SBX_KEEP_SSH_AGENT": "1",
+            "AGENT_SBX_KEEP_SSH_AGENT": "1",
         }
         env.update(extra)
         return subprocess.run(
@@ -86,7 +86,7 @@ class ClipboardSetupTest(unittest.TestCase):
         self.assertNotIn("clipboard", done.stderr)
 
     def test_the_opt_out_skips_the_step(self):
-        done = self.run_setup(JUNIE_SBX_NO_CLIPBOARD="1")
+        done = self.run_setup(AGENT_SBX_NO_CLIPBOARD="1")
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertNotIn("settings get clipboard.textCopy", self.calls())
         self.assertNotIn("clipboard", done.stderr)

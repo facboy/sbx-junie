@@ -52,7 +52,7 @@ RUN export DEBIAN_FRONTEND=noninteractive \
  && rm -rf /var/lib/apt/lists/*
 
 # Dispatcher entrypoint for host-mounted agent mixins: selects SBX_AGENT if set,
-# otherwise falls back to whichever host CLI junie-init.sh linked, or a login bash.
+# otherwise falls back to whichever host CLI agent-init.sh linked, or a login bash.
 RUN cat <<'EOF' > /usr/local/bin/sbx-entrypoint && chmod 0755 /usr/local/bin/sbx-entrypoint
 #!/bin/sh
 if [ -n "${SBX_AGENT:-}" ]; then
@@ -85,7 +85,7 @@ USER agent
 
 # Overrides the base's inherited flavor -- left alone it would report
 # "shell-docker" rather than this kit.
-LABEL com.docker.sandboxes.flavor="junie"
+LABEL com.docker.sandboxes.flavor="agent-sbx"
 
 # Transition label for runtimes predating com.docker.sandbox/dockerd@1.
 LABEL com.docker.sandboxes.start-docker="true"

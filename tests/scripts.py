@@ -27,6 +27,6 @@ def load(name, path):
     return module
 
 
-relayd = load("junie_ide_relayd", ROOT / "bin" / "junie-ide-relayd")
-endpoint = load("junie_ide_relay_endpoint", KIT_BIN / "junie-ide-relay-endpoint.py")
+relayd = load("jb_ide_relayd", ROOT / "bin" / "jb-ide-relayd")
+endpoint = load("jb_ide_relay_endpoint", KIT_BIN / "jb-ide-relay-endpoint.py")
 tty_filter = load("junie_tty_filter", KIT_BIN / "junie-tty-filter.py")

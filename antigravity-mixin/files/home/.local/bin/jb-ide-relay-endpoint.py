@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Sandbox-side relay endpoint: republishes one host IDE on a loopback port.
 
-`junie-ide-relay.sh` starts one instance per host IDE. Every connection is
+`jb-ide-relay.sh` starts one instance per host IDE. Every connection is
 opened with a one-line preamble naming that IDE's project digest and the secret
 this sandbox was provisioned with, and forwarded to the fixed host port the
-`junie-ide-relayd` daemon listens on; the daemon checks the secret against the
+`jb-ide-relayd` daemon listens on; the daemon checks the secret against the
 IDE's project and resolves the digest to that IDE's current ephemeral port.
 Nothing here needs to know that port, which is what lets the kit's egress
 allowlist name one port.
@@ -83,7 +83,7 @@ def handle(conn, preamble, host, host_port):
         upstream = socket.create_connection((host, host_port), timeout=5)
     except OSError as err:
         conn.close()
-        sys.stderr.write("junie-ide-relay-endpoint: %s:%d: %s\n" % (host, host_port, err))
+        sys.stderr.write("jb-ide-relay-endpoint: %s:%d: %s\n" % (host, host_port, err))
         return
     try:
         upstream.sendall(preamble.encode())
@@ -169,20 +169,20 @@ def main(argv):
     args = parser.parse_args(argv)
 
     if bool(args.unix) == (args.port is not None):
-        sys.stderr.write("junie-ide-relay-endpoint: name one of --port or --unix\n")
+        sys.stderr.write("jb-ide-relay-endpoint: name one of --port or --unix\n")
         return 2
 
     # Read from the environment rather than a flag, so the secret stays out of the
     # process list that `is_our_endpoint` and any local process can read.
-    secret = os.environ.get("JUNIE_IDE_RELAY_SECRET", "")
+    secret = os.environ.get("JB_IDE_RELAY_SECRET", "")
     if not secret:
-        sys.stderr.write("junie-ide-relay-endpoint: JUNIE_IDE_RELAY_SECRET is empty, "
+        sys.stderr.write("jb-ide-relay-endpoint: JB_IDE_RELAY_SECRET is empty, "
                          "so the daemon would refuse every preamble\n")
         return 1
     try:
         listeners = bind_unix(args.unix) if args.unix else bind(args.port)
     except OSError as err:
-        sys.stderr.write("junie-ide-relay-endpoint: %s: %s\n"
+        sys.stderr.write("jb-ide-relay-endpoint: %s: %s\n"
                          % (args.unix or "port %d" % args.port, err))
         return 1
     # Not named `handle`: that is the module-level connection handler above, and

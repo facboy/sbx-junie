@@ -1,4 +1,4 @@
-"""`junie-sbx.sh` asks the operator before mounting a path outside the project.
+"""`agent-sbx.sh` asks the operator before mounting a path outside the project.
 
 `.junie/sbx.toml` sits in the project, which the agent can write, so a `mounts`
 entry in it is a request rather than a grant. A path under the project is
@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "junie-sbx.sh"
+SCRIPT = ROOT / "agent-sbx.sh"
 
 
 class MountsTest(unittest.TestCase):
@@ -29,8 +29,8 @@ class MountsTest(unittest.TestCase):
         (self.home / "data").mkdir()
         self.config = base / "config"
 
-        # `junie-sbx.sh` refuses to run against an empty read-only view.
-        view = self.config / "junie-sbx" / "junie_ro" / "_junie"
+        # `agent-sbx.sh` refuses to run against an empty read-only view.
+        view = self.config / "agent-sbx" / "junie_ro" / "_junie"
         view.mkdir(parents=True)
         (view / "AGENTS.md").write_text("stub\n")
 
@@ -46,17 +46,17 @@ class MountsTest(unittest.TestCase):
             "XDG_CONFIG_HOME": str(self.config),
             "PATH": "%s:/usr/bin:/bin" % bindir,
             "SBX_ARGV": str(self.argv),
-            "JUNIE_SBX_UV": "0",
-            "JUNIE_SBX_PNPM": "0",
+            "AGENT_SBX_UV": "0",
+            "AGENT_SBX_PNPM": "0",
         }
-        (self.project / ".junie").mkdir()
+        (self.project / ".sbx").mkdir()
 
     def run_with(self, mounts, approve=None):
         entry = ", ".join('"%s"' % mount for mount in mounts)
-        (self.project / ".junie" / "sbx.toml").write_text("mounts = [%s]\n" % entry)
+        (self.project / ".sbx" / "config.toml").write_text("mounts = [%s]\n" % entry)
         env = dict(self.env)
         if approve is not None:
-            env["JUNIE_SBX_APPROVE_MOUNTS"] = approve
+            env["AGENT_SBX_APPROVE_MOUNTS"] = approve
         return subprocess.run(
             ["bash", str(SCRIPT)],
             cwd=self.project,
@@ -69,7 +69,7 @@ class MountsTest(unittest.TestCase):
         return self.argv.read_text().splitlines()
 
     def approvals(self):
-        record = self.config / "junie-sbx" / "mount-approvals"
+        record = self.config / "agent-sbx" / "mount-approvals"
         files = list(record.glob("*.json"))
         self.assertEqual(1, len(files))
         return record, files[0]
@@ -84,7 +84,7 @@ class MountsTest(unittest.TestCase):
         done = self.run_with(["~/data"])
         self.assertNotEqual(0, done.returncode)
         self.assertIn("not approved", done.stderr)
-        self.assertIn("JUNIE_SBX_APPROVE_MOUNTS=%s" % (self.home / "data"), done.stderr)
+        self.assertIn("AGENT_SBX_APPROVE_MOUNTS=%s" % (self.home / "data"), done.stderr)
         self.assertFalse(self.argv.exists())
 
     def test_approval_mounts_the_path_and_is_recorded(self):
@@ -107,8 +107,8 @@ class MountsTest(unittest.TestCase):
     def test_an_approval_belongs_to_one_project(self):
         self.assertEqual(0, self.run_with(["~/data"], approve=str(self.home / "data")).returncode)
         other = self.home / "git" / "other"
-        (other / ".junie").mkdir(parents=True)
-        (other / ".junie" / "sbx.toml").write_text('mounts = ["%s"]\n' % (self.home / "data"))
+        (other / ".sbx").mkdir(parents=True)
+        (other / ".sbx" / "config.toml").write_text('mounts = ["%s"]\n' % (self.home / "data"))
         done = subprocess.run(
             ["bash", str(SCRIPT)], cwd=other, env=self.env, capture_output=True, text=True
         )
@@ -136,7 +136,7 @@ class MountsTest(unittest.TestCase):
         self.assertFalse(self.argv.exists())
 
     def test_relay_secrets_is_refused_even_when_approved(self):
-        secrets = self.config / "junie-sbx" / "relay-secrets"
+        secrets = self.config / "agent-sbx" / "relay-secrets"
         secrets.mkdir()
         done = self.run_with([str(secrets)], approve=str(secrets))
         self.assertNotEqual(0, done.returncode)
@@ -144,7 +144,7 @@ class MountsTest(unittest.TestCase):
         self.assertFalse(self.argv.exists())
 
     def test_a_directory_holding_relay_secrets_is_refused_even_when_approved(self):
-        secrets = self.config / "junie-sbx" / "relay-secrets"
+        secrets = self.config / "agent-sbx" / "relay-secrets"
         secrets.mkdir()
         parent = secrets.parent
         done = self.run_with([str(parent)], approve=str(parent))
@@ -169,7 +169,7 @@ class OverlayTest(unittest.TestCase):
         self.project = self.home / "git" / "project"
         self.project.mkdir(parents=True)
         self.config = base / "config"
-        view = self.config / "junie-sbx" / "junie_ro" / "_junie"
+        view = self.config / "agent-sbx" / "junie_ro" / "_junie"
         view.mkdir(parents=True)
         (view / "AGENTS.md").write_text("stub\n")
 
@@ -188,10 +188,10 @@ class OverlayTest(unittest.TestCase):
             "XDG_CONFIG_HOME": str(self.config),
             "PATH": "%s:/usr/bin:/bin" % self.bindir,
             "SBX_ARGV": str(self.argv),
-            "JUNIE_SBX_UV": "1",
-            "JUNIE_SBX_PNPM": "0",
+            "AGENT_SBX_UV": "1",
+            "AGENT_SBX_PNPM": "0",
         }
-        (self.project / ".junie").mkdir()
+        (self.project / ".sbx").mkdir()
 
     def run_script(self):
         return subprocess.run(
@@ -274,7 +274,7 @@ class SessionViewTest(unittest.TestCase):
         self.other = self.home / "git" / "other"
         self.other.mkdir(parents=True)
         self.config = base / "config"
-        view = self.config / "junie-sbx" / "junie_ro" / "_junie"
+        view = self.config / "agent-sbx" / "junie_ro" / "_junie"
         (view / "sessions").mkdir(parents=True)
         (view / "AGENTS.md").write_text("stub\n")
         for name in ("mine", "theirs", "unindexed"):
@@ -296,10 +296,10 @@ class SessionViewTest(unittest.TestCase):
             "XDG_CONFIG_HOME": str(self.config),
             "PATH": "%s:/usr/bin:/bin" % bindir,
             "SBX_ARGV": str(self.argv),
-            "JUNIE_SBX_UV": "0",
-            "JUNIE_SBX_PNPM": "0",
+            "AGENT_SBX_UV": "0",
+            "AGENT_SBX_PNPM": "0",
         }
-        (self.project / ".junie").mkdir()
+        (self.project / ".sbx").mkdir()
 
     def run_script(self):
         return subprocess.run(
@@ -307,7 +307,7 @@ class SessionViewTest(unittest.TestCase):
             capture_output=True, text=True)
 
     def home_sessions(self):
-        home = (self.config / "junie-sbx" / "sbx-state").glob("*/_junie/sessions")
+        home = (self.config / "agent-sbx" / "sbx-state").glob("*/_junie/sessions")
         found = set()
         for directory in home:
             for entry in directory.iterdir():
@@ -324,7 +324,7 @@ class SessionViewTest(unittest.TestCase):
 
     def test_another_projects_transcript_is_not_reachable(self):
         self.assertEqual(0, self.run_script().returncode)
-        for directory in (self.config / "junie-sbx" / "sbx-state").glob("*/_junie/sessions"):
+        for directory in (self.config / "agent-sbx" / "sbx-state").glob("*/_junie/sessions"):
             self.assertFalse((directory / "session-theirs").exists())
 
 
@@ -426,7 +426,7 @@ class OverlayInForceTest(unittest.TestCase):
 
 
 class AgentAndBaseKitTest(unittest.TestCase):
-    """`junie-sbx.sh` selects the v3 mixin, base kit, and per-project agent home."""
+    """`agent-sbx.sh` selects the v3 mixin, base kit, and per-project agent home."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -437,13 +437,13 @@ class AgentAndBaseKitTest(unittest.TestCase):
         self.project.mkdir(parents=True)
         self.config = base / "config"
 
-        self.junie_ro = self.config / "junie-sbx" / "junie_ro" / "_junie"
+        self.junie_ro = self.config / "agent-sbx" / "junie_ro" / "_junie"
         self.junie_ro.mkdir(parents=True)
         (self.junie_ro / "AGENTS.md").write_text("junie agents\n")
         (self.junie_ro / "docs").mkdir()
         (self.junie_ro / "tools").mkdir()
 
-        self.gemini_ro = self.config / "junie-sbx" / "gemini_ro" / "_gemini"
+        self.gemini_ro = self.config / "agent-sbx" / "gemini_ro" / "_gemini"
         (self.gemini_ro / "antigravity-cli" / "skills").mkdir(parents=True)
         (self.gemini_ro / "antigravity-cli" / "rules").mkdir(parents=True)
         (self.gemini_ro / "config").mkdir(parents=True)
@@ -465,8 +465,8 @@ class AgentAndBaseKitTest(unittest.TestCase):
             "XDG_CONFIG_HOME": str(self.config),
             "PATH": "%s:/usr/bin:/bin" % bindir,
             "SBX_ARGV": str(self.argv),
-            "JUNIE_SBX_UV": "0",
-            "JUNIE_SBX_PNPM": "0",
+            "AGENT_SBX_UV": "0",
+            "AGENT_SBX_PNPM": "0",
         }
 
     def run_script(self, args=(), extra_env=None):
@@ -488,8 +488,8 @@ class AgentAndBaseKitTest(unittest.TestCase):
         done = self.run_script()
         self.assertEqual(0, done.returncode, done.stderr)
         args = self.passed_args()
-        self.assertIn(str(self.home / "git" / "sbx-junie" / "junie-mixin"), args)
-        self.assertIn(str(self.home / "git" / "sbx-junie" / "kit"), args)
+        self.assertIn(str(ROOT / "junie-mixin"), args)
+        self.assertIn(str(ROOT / "kit"), args)
         self.assertIn("SBX_AGENT=junie", args)
         self.assertIn("ollama", args)
 
@@ -501,8 +501,8 @@ class AgentAndBaseKitTest(unittest.TestCase):
                 done = self.run_script(flag)
                 self.assertEqual(0, done.returncode, done.stderr)
                 args = self.passed_args()
-                self.assertIn(str(self.home / "git" / "sbx-junie" / "antigravity-mixin"), args)
-                self.assertIn(str(self.home / "git" / "sbx-junie" / "kit"), args)
+                self.assertIn(str(ROOT / "antigravity-mixin"), args)
+                self.assertIn(str(ROOT / "kit"), args)
                 self.assertIn("SBX_AGENT=antigravity", args)
                 self.assertNotIn("ollama", args)
                 self.assertTrue(any(a.startswith("GEMINI_HOME=") for a in args))
@@ -510,12 +510,12 @@ class AgentAndBaseKitTest(unittest.TestCase):
 
     def test_env_var_selects_agent_and_base_kit(self):
         done = self.run_script(extra_env={
-            "JUNIE_SBX_AGENT": "agy",
-            "JUNIE_SBX_BASE_KIT": "docker/sbx-kit-shell:1.0.4",
+            "AGENT_SBX_AGENT": "agy",
+            "AGENT_SBX_BASE_KIT": "docker/sbx-kit-shell:1.0.4",
         })
         self.assertEqual(0, done.returncode, done.stderr)
         args = self.passed_args()
-        self.assertIn(str(self.home / "git" / "sbx-junie" / "antigravity-mixin"), args)
+        self.assertIn(str(ROOT / "antigravity-mixin"), args)
         self.assertIn("docker/sbx-kit-shell:1.0.4", args)
 
     def test_cli_base_kit_flag_overrides_base_kit(self):
@@ -523,7 +523,7 @@ class AgentAndBaseKitTest(unittest.TestCase):
         self.assertEqual(0, done.returncode, done.stderr)
         args = self.passed_args()
         self.assertIn("custom/base:1.0", args)
-        self.assertIn(str(self.home / "git" / "sbx-junie" / "junie-mixin"), args)
+        self.assertIn(str(ROOT / "junie-mixin"), args)
 
     def test_invalid_agent_is_rejected(self):
         done = self.run_script(["--agent", "unknown"])
@@ -535,7 +535,7 @@ class AgentAndBaseKitTest(unittest.TestCase):
         (self.gemini_ro / "AGENTS.md").write_text("gemini agents\n")
         done = self.run_script(["--agent", "agy"])
         self.assertEqual(0, done.returncode, done.stderr)
-        gemini_homes = list((self.config / "junie-sbx" / "sbx-state").glob("*/_gemini"))
+        gemini_homes = list((self.config / "agent-sbx" / "sbx-state").glob("*/_gemini"))
         self.assertEqual(1, len(gemini_homes))
         gh = gemini_homes[0]
         self.assertEqual((gh / "AGENTS.md").resolve(), (self.gemini_ro / "AGENTS.md").resolve())
@@ -579,5 +579,13 @@ class AgentAndBaseKitTest(unittest.TestCase):
             path.rmdir()
         done = self.run_script(["--agent", "agy"])
         self.assertNotEqual(0, done.returncode)
-        self.assertIn("setup-junie-sbx.sh", done.stderr)
+        self.assertIn("setup-agent-sbx.sh", done.stderr)
         self.assertFalse(self.argv.exists())
+
+    def test_legacy_junie_sbx_toml_falls_back_with_deprecation_warning(self):
+        (self.project / ".junie").mkdir()
+        (self.project / ".junie" / "sbx.toml").write_text("uv = false\n")
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(".junie/sbx.toml is deprecated; move it to .sbx/config.toml", done.stderr)
+        self.assertIn("AGENT_SBX_UV=0", self.passed_args())

@@ -8,8 +8,8 @@ home="${HOME:-/home/agent}"
 
 mkdir -p "${home}/.local/share/" "${home}/.local/bin/"
 
-if [ -d /usr/local/share/junie-sbx ]; then
-	for src in /usr/local/share/junie-sbx/*; do
+if [ -d /usr/local/share/agent-sbx ]; then
+	for src in /usr/local/share/agent-sbx/*; do
 		[ -f "$src" ] || continue
 		target="${home}/.local/bin/${src##*/}"
 		if [ ! -e "$target" ] || [ ! "$target" -ef "$src" ]; then
@@ -64,7 +64,7 @@ link_bin() {
 # fnm points its `default` alias at the active node version; fall back to
 # whatever is installed when that alias is absent. pnpm keys its store layout to
 # the pnpm that reads it, and that pnpm needs a node it can run on.
-if [ "${JUNIE_SBX_PNPM:-1}" = 1 ]; then
+if [ "${AGENT_SBX_PNPM:-1}" = 1 ]; then
 	for dir in "${USER_HOME}/.local/share/fnm/aliases/default/installation/bin" \
 		"${USER_HOME}/.local/share/fnm/node-versions/"*/installation/bin; do
 		if [ -x "${dir}/node" ]; then
@@ -77,16 +77,16 @@ if [ "${JUNIE_SBX_PNPM:-1}" = 1 ]; then
 fi
 
 # Each tree is linked only when its switch left it on: the switches come from
-# the project's `.junie/sbx.toml`, and a tree left off is not mounted, so its
+# the project's `.sbx/config.toml`, and a tree left off is not mounted, so its
 # host path is absent here and the test below would skip it anyway.
 if [ -n "${USER_HOME:-}" ]; then
 	link_bin "${USER_HOME}/.local/bin/agy"
 fi
-if [ "${JUNIE_SBX_UV:-1}" = 1 ] && [ -n "${USER_HOME:-}" ]; then
+if [ "${AGENT_SBX_UV:-1}" = 1 ] && [ -n "${USER_HOME:-}" ]; then
 	link_bin "${USER_HOME}/.local/bin/uv"
 	link_bin "${USER_HOME}/.local/bin/uvx"
 fi
-if [ "${JUNIE_SBX_PNPM:-1}" = 1 ]; then
+if [ "${AGENT_SBX_PNPM:-1}" = 1 ]; then
 	link_bin "${PNPM_HOME}/bin/pnpm"
 fi
 
@@ -107,9 +107,9 @@ set_npmrc() {
 	' "${NPMRC}" > "${NPMRC}.new" && cat "${NPMRC}.new" > "${NPMRC}"
 	rm -f "${NPMRC}.new"
 }
-if [ -n "${JUNIE_PNPM_STORE:-}" ]; then
-	set_npmrc store-dir "${JUNIE_PNPM_STORE}"
+if [ -n "${AGENT_PNPM_STORE:-}" ]; then
+	set_npmrc store-dir "${AGENT_PNPM_STORE}"
 fi
-if [ -n "${JUNIE_PNPM_CACHE:-}" ]; then
-	set_npmrc cache-dir "${JUNIE_PNPM_CACHE}"
+if [ -n "${AGENT_PNPM_CACHE:-}" ]; then
+	set_npmrc cache-dir "${AGENT_PNPM_CACHE}"
 fi
