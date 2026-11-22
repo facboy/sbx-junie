@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 
 AGENT="${AGENT_SBX_AGENT:-junie}"
 SBX_KIT="${AGENT_SBX_BASE_KIT:-${SCRIPT_DIR}/kit}"
+SBX_NAME="${AGENT_SBX_NAME:-}"
 EXTRA_ARGS=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -25,6 +26,15 @@ while [[ $# -gt 0 ]]; do
 			;;
 		--base-kit=*)
 			SBX_KIT="${1#--base-kit=}"
+			shift
+			;;
+		--name)
+			[[ $# -ge 2 ]] || { echo "agent-sbx: --name requires a value" >&2; exit 1; }
+			SBX_NAME="$2"
+			shift 2
+			;;
+		--name=*)
+			SBX_NAME="${1#--name=}"
 			shift
 			;;
 		--)
@@ -71,6 +81,9 @@ USER_PW_CACHE="${HOME}/.cache/ms-playwright"
 
 PROJ_RAW="$(basename "$(pwd)")"
 PROJ="${PROJ_RAW//[^[:alnum:]._-]/_}"
+if [[ -z "${SBX_NAME}" ]]; then
+	SBX_NAME="${AGENT}-${PROJ_RAW//[^[:alnum:].-]/-}"
+fi
 # The state directory is keyed on the project's whole path, not just its name:
 # two checkouts whose directories happen to share a name are two projects, and
 # their sessions and caches must not mix. The relay secret is keyed on the same
@@ -684,7 +697,7 @@ else
 	PROVIDER="${AGENT_SBX_PROVIDER-}"
 	MODEL="${AGENT_SBX_MODEL-}"
 fi
-RUN_ARGS=(run --kit "${SBX_MIXIN}")
+RUN_ARGS=(run --name "${SBX_NAME}" --kit "${SBX_MIXIN}")
 if [[ -n "${PROVIDER}" ]]; then
 	RUN_ARGS+=(--provider "${PROVIDER}")
 fi

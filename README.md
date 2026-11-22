@@ -88,6 +88,9 @@ Options and environment overrides:
   (`junie-mixin` or `antigravity-mixin`) and sets `SBX_AGENT` for the entrypoint dispatcher.
 - `--base-kit <kit>` (or `AGENT_SBX_BASE_KIT`) — composes the chosen mixin onto any v3 base workload
   instead of `~/git/sbx-junie/kit` (for example `docker/sbx-kit-shell:1.0.4`).
+- `--name <name>` (or `AGENT_SBX_NAME`) — sets the `sbx` sandbox name (defaults to
+  `<agent>-<project>`, with characters outside `[A-Za-z0-9.-]` replaced by `-`, so `junie` and
+  `antigravity` sandboxes in the same directory do not collide).
 
 The script assumes this repo is cloned at `~/git/sbx-junie`, and takes the current directory as the
 sandbox's project — the directory itself is the writable workspace mount, and its name and the

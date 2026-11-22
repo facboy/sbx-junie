@@ -499,6 +499,7 @@ class AgentAndBaseKitTest(unittest.TestCase):
         self.assertIn(str(ROOT / "kit"), args)
         self.assertIn("SBX_AGENT=junie", args)
         self.assertIn("ollama", args)
+        self.assertEqual("junie-project", args[args.index("--name") + 1])
 
     def test_agy_alias_and_antigravity_select_antigravity_mixin(self):
         for flag in (["--agent", "agy"], ["--agent=antigravity"]):
@@ -512,6 +513,7 @@ class AgentAndBaseKitTest(unittest.TestCase):
                 self.assertIn(str(ROOT / "kit"), args)
                 self.assertIn("SBX_AGENT=antigravity", args)
                 self.assertNotIn("ollama", args)
+                self.assertEqual("antigravity-project", args[args.index("--name") + 1])
                 self.assertTrue(any(a.startswith("GEMINI_HOME=") for a in args))
                 self.assertTrue(any(a.startswith("ANTIGRAVITY_GEMINI_DIR=") for a in args))
 
@@ -519,18 +521,35 @@ class AgentAndBaseKitTest(unittest.TestCase):
         done = self.run_script(extra_env={
             "AGENT_SBX_AGENT": "agy",
             "AGENT_SBX_BASE_KIT": "docker/sbx-kit-shell:1.0.4",
+            "AGENT_SBX_NAME": "custom-env-name",
         })
         self.assertEqual(0, done.returncode, done.stderr)
         args = self.passed_args()
         self.assertIn(str(ROOT / "antigravity-mixin"), args)
         self.assertIn("docker/sbx-kit-shell:1.0.4", args)
+        self.assertEqual("custom-env-name", args[args.index("--name") + 1])
 
     def test_cli_base_kit_flag_overrides_base_kit(self):
-        done = self.run_script(["--agent", "junie", "--base-kit", "custom/base:1.0"])
+        done = self.run_script(["--agent", "junie", "--base-kit", "custom/base:1.0", "--name", "custom-cli-name"])
         self.assertEqual(0, done.returncode, done.stderr)
         args = self.passed_args()
         self.assertIn("custom/base:1.0", args)
         self.assertIn(str(ROOT / "junie-mixin"), args)
+        self.assertEqual("custom-cli-name", args[args.index("--name") + 1])
+
+    def test_default_name_sanitizes_underscores(self):
+        proj = self.project.parent / "my_proj"
+        proj.mkdir()
+        done = subprocess.run(
+            ["bash", str(SCRIPT), "--agent", "agy"],
+            cwd=proj,
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertEqual("antigravity-my-proj", args[args.index("--name") + 1])
 
     def test_invalid_agent_is_rejected(self):
         done = self.run_script(["--agent", "unknown"])
