@@ -2,7 +2,7 @@
 
 set -eu
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 KIT="${SCRIPT_DIR}/kit"
 
 # The image the spec names, so a plain run rebuilds what the sandbox boots.

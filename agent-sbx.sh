@@ -2,7 +2,7 @@
 
 set -eu
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 
 AGENT="${AGENT_SBX_AGENT:-junie}"
 SBX_KIT="${AGENT_SBX_BASE_KIT:-${SCRIPT_DIR}/kit}"
