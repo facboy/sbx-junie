@@ -90,6 +90,14 @@ if [ "${AGENT_SBX_PNPM:-1}" = 1 ]; then
 	link_bin "${PNPM_HOME}/bin/pnpm"
 fi
 
+for brew_bin in /home/linuxbrew/.linuxbrew/bin "${USER_HOME:+${USER_HOME}/.linuxbrew/bin}"; do
+	[ -d "${brew_bin}" ] || continue
+	link_bin "${brew_bin}/overmind"
+	if [ -x "${brew_bin}/tmux" ] && "${brew_bin}/tmux" -V > /dev/null 2>&1; then
+		/usr/bin/ln -sf "${brew_bin}/tmux" "${home}/.local/bin/"
+	fi
+done
+
 # pnpm reads store and cache locations from .npmrc. Writing them here rather
 # than exporting them keeps one source of truth for the two, and .npmrc is
 # where pnpm looks before it looks anywhere else.
