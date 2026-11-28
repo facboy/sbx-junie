@@ -796,6 +796,72 @@ def pair_token(path):
     return token
 
 
+def mcp_credentials_for_digest(instances_dir, digest):
+    """Resolve the MCP port and auth header for the IDE named by `digest`.
+
+    Returns (outcome, port, auth), where `auth` is `(token_name, token_value)`
+    when the plugin provides both, or None otherwise.
+    """
+    resolved = instance_for_digest(instances_dir, digest)
+    if resolved is None:
+        return "gone", None, None
+    rpc_port, info = resolved
+    token = info.get("rpc_token")
+    if not isinstance(token, str) or not token:
+        # Schema 3 replaced the file's token with the pair socket, which issues
+        # one to whoever asks. Without either, the call below cannot authenticate.
+        pair = info.get("pair_socket")
+        token = pair_token(pair) if isinstance(pair, str) and pair else None
+    if not token:
+        return "unknown", None, None
+    body = json.dumps({
+        "jsonrpc": "2.0",
+        "method": MCP_CREDENTIALS_METHOD,
+        "params": {},
+        "id": 1,
+    })
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", rpc_port, timeout=5)
+        try:
+            conn.request("POST", "/rpc", body=body, headers={
+                "Authorization": token,
+                "Content-Type": "application/json",
+            })
+            payload = json.loads(conn.getresponse().read().decode())
+        finally:
+            conn.close()
+        result = payload.get("result")
+        if not isinstance(result, dict) or result.get("error") is not None:
+            return "unknown", None, None
+        port = result.get("port")
+        token_name = result.get("tokenName")
+        token_value = result.get("tokenValue")
+    except ConnectionRefusedError:
+        # Nothing listens on the port the instance file names, so the IDE that
+        # wrote it is not running. A refused port is the only failure read as
+        # `gone`: a server that accepts and then closes without answering is
+        # `unknown` below, since a plugin that cannot serve this call is
+        # indistinguishable from a momentary one.
+        return "gone", None, None
+    except Exception:
+        return "unknown", None, None
+    if port is None:
+        return "none", None, None
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return "unknown", None, None
+    if not 1 <= port <= 65535:
+        return "unknown", None, None
+    auth = None
+    if (isinstance(token_name, str) and token_name
+            and isinstance(token_value, str) and token_value
+            and not any(c in token_name for c in "\r\n:")
+            and not any(c in token_value for c in "\r\n")):
+        auth = (token_name, token_value)
+    return "port", port, auth
+
+
 def mcp_port_for_digest(instances_dir, digest):
     """Resolve the loopback port the IDE named by `digest` serves its MCP on.
 
@@ -817,56 +883,8 @@ def mcp_port_for_digest(instances_dir, digest):
     registers the server as `ijembedded`. The IDE picks the port, and picks a
     new one when it restarts, so it is resolved per request rather than cached.
     """
-    resolved = instance_for_digest(instances_dir, digest)
-    if resolved is None:
-        return "gone", None
-    rpc_port, info = resolved
-    token = info.get("rpc_token")
-    if not isinstance(token, str) or not token:
-        # Schema 3 replaced the file's token with the pair socket, which issues
-        # one to whoever asks. Without either, the call below cannot authenticate.
-        pair = info.get("pair_socket")
-        token = pair_token(pair) if isinstance(pair, str) and pair else None
-    if not token:
-        return "unknown", None
-    body = json.dumps({
-        "jsonrpc": "2.0",
-        "method": MCP_CREDENTIALS_METHOD,
-        "params": {},
-        "id": 1,
-    })
-    try:
-        conn = http.client.HTTPConnection("127.0.0.1", rpc_port, timeout=5)
-        try:
-            conn.request("POST", "/rpc", body=body, headers={
-                "Authorization": token,
-                "Content-Type": "application/json",
-            })
-            payload = json.loads(conn.getresponse().read().decode())
-        finally:
-            conn.close()
-        result = payload.get("result")
-        if not isinstance(result, dict) or result.get("error") is not None:
-            return "unknown", None
-        port = result.get("port")
-    except ConnectionRefusedError:
-        # Nothing listens on the port the instance file names, so the IDE that
-        # wrote it is not running. A refused port is the only failure read as
-        # `gone`: a server that accepts and then closes without answering is
-        # `unknown` below, since a plugin that cannot serve this call is
-        # indistinguishable from a momentary one.
-        return "gone", None
-    except Exception:
-        return "unknown", None
-    if port is None:
-        return "none", None
-    try:
-        port = int(port)
-    except (TypeError, ValueError):
-        return "unknown", None
-    if not 1 <= port <= 65535:
-        return "unknown", None
-    return "port", port
+    outcome, port, _auth = mcp_credentials_for_digest(instances_dir, digest)
+    return outcome, port
 
 
 def chunk_size(line):
@@ -1514,6 +1532,19 @@ def strip_accept_encoding(head):
     return b"\r\n".join(kept) + b"\r\n\r\n"
 
 
+def inject_header(head, header):
+    """`head` with `header` (`(name, value)`) added when not already present."""
+    if header is None:
+        return head
+    name, value = header
+    target = name.encode("latin-1").lower()
+    lines = [line for line in head.split(b"\r\n") if line]
+    if any(line.partition(b":")[0].strip().lower() == target for line in lines[1:]):
+        return head
+    lines.append(("%s: %s" % (name, value)).encode("latin-1"))
+    return b"\r\n".join(lines) + b"\r\n\r\n"
+
+
 def splice(client, upstream):
     """Relay both directions until each has seen EOF from the other.
 
@@ -1692,7 +1723,7 @@ def refused_head(session_id, body, status=b"200 OK"):
     return head + b"Content-Length: %d\r\n\r\n" % len(body) + body
 
 
-def splice_mcp(client, upstream, allow, root=None, methods=None):
+def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None):
     """Splice the MCP exchange with everything outside `allow` removed.
 
     A byte splice cannot do this: the tool to remove is named inside a JSON
@@ -1920,6 +1951,7 @@ def splice_mcp(client, upstream, allow, root=None, methods=None):
                 # is asked for one it can read.
                 filtered = allow is not None or methods is not None
                 forwarded_head = head if not filtered else strip_accept_encoding(head)
+                forwarded_head = inject_header(forwarded_head, auth)
                 try:
                     upstream.sendall(forwarded_head + body)
                 except OSError:
@@ -2066,7 +2098,7 @@ def splice_mcp(client, upstream, allow, root=None, methods=None):
 
 
 def relay_mcp(conn, instances_dir, digest, allow_state):
-    outcome, port = mcp_port_for_digest(instances_dir, digest)
+    outcome, port, auth = mcp_credentials_for_digest(instances_dir, digest)
     if outcome != "port":
         conn.close()
         sys.stderr.write("jb-ide-relayd: no built-in MCP server for digest %s (%s)\n"
@@ -2084,7 +2116,7 @@ def relay_mcp(conn, instances_dir, digest, allow_state):
     # It is the sandbox's own project, resolved here rather than in the IDE, and a
     # call naming another project that IDE has open is refused against it.
     splice_mcp(conn, upstream, allow_state.patterns,
-               project_for_digest(instances_dir, digest))
+               project_for_digest(instances_dir, digest), auth=auth)
 
 
 def relay_rpc(conn, instances_dir, digest, allow_state):

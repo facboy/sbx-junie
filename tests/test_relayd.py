@@ -669,7 +669,9 @@ class PairTokenTest(unittest.TestCase):
                 length = int(self.headers.get("content-length", 0))
                 body = json.loads(self.rfile.read(length))
                 requests.append((self.headers.get("Authorization"), body))
-                result = ({"port": 54321} if self.headers.get("Authorization") == "tok-abc"
+                result = ({"port": 54321, "tokenName": "IJ_MCP_AUTH_TOKEN",
+                           "tokenValue": "mcp-secret"}
+                          if self.headers.get("Authorization") == "tok-abc"
                           else {"error": "unauthorized"})
                 out = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
                 self.send_response(200)
@@ -724,6 +726,60 @@ class PairTokenTest(unittest.TestCase):
         self.publish(pair_socket=os.path.join(self.root, "absent.sock"))
         self.assertEqual(relayd.mcp_port_for_digest(self.instances, self.digest),
                          ("unknown", None))
+
+    def test_credentials_include_token_name_and_value(self):
+        relayd.PAIR_TOKENS.clear()
+        self.publish(pair_socket=self.pair)
+        self.assertEqual(relayd.mcp_credentials_for_digest(self.instances, self.digest),
+                         ("port", 54321, ("IJ_MCP_AUTH_TOKEN", "mcp-secret")))
+
+
+class McpAuthInjectionTest(unittest.TestCase):
+    """`splice_mcp` injects the IDE's MCP auth header when the client omits it."""
+
+    def test_inject_header_adds_missing_header_and_preserves_existing(self):
+        head = b"POST /stream HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n"
+        injected = relayd.inject_header(head, ("IJ_MCP_AUTH_TOKEN", "mcp-secret"))
+        self.assertIn(b"\r\nIJ_MCP_AUTH_TOKEN: mcp-secret\r\n\r\n", injected)
+        # An existing header (case-insensitive) is left untouched.
+        with_existing = (b"POST /stream HTTP/1.1\r\nHost: localhost\r\n"
+                         b"ij_mcp_auth_token: client-token\r\n\r\n")
+        self.assertEqual(
+            relayd.inject_header(with_existing, ("IJ_MCP_AUTH_TOKEN", "mcp-secret")),
+            with_existing,
+        )
+
+    def test_splice_mcp_forwards_injected_auth_header(self):
+        client_sock, client_peer = socket.socketpair()
+        upstream_sock, upstream_peer = socket.socketpair()
+        self.addCleanup(client_sock.close)
+        self.addCleanup(client_peer.close)
+        self.addCleanup(upstream_sock.close)
+        self.addCleanup(upstream_peer.close)
+
+        thread = threading.Thread(
+            target=relayd.splice_mcp,
+            args=(client_sock, upstream_sock, ()),
+            kwargs={"root": "/tmp", "auth": ("IJ_MCP_AUTH_TOKEN", "mcp-secret")},
+            daemon=True,
+        )
+        thread.start()
+
+        body = b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+        req = (b"POST /stream HTTP/1.1\r\nHost: localhost\r\n"
+               b"Content-Length: %d\r\n\r\n" % len(body)) + body
+        client_peer.sendall(req)
+        client_peer.shutdown(socket.SHUT_WR)
+
+        received = b""
+        while True:
+            chunk = upstream_peer.recv(4096)
+            if not chunk:
+                break
+            received += chunk
+        upstream_peer.close()
+        thread.join(timeout=5)
+        self.assertIn(b"\r\nIJ_MCP_AUTH_TOKEN: mcp-secret\r\n\r\n" + body, received)
 
 
 class ExitStatusTest(unittest.TestCase):
