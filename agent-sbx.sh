@@ -280,7 +280,7 @@ read_config_file() {
 		                "    AGENT_SBX_APPROVE_MOUNTS=%s agent-sbx.sh\n"
 		                % (sys.argv[1], entry, landed))
 		            raise SystemExit(1)
-		    print("mount=%s%s" % (path, ro))
+		    print("mount=%s%s" % (landed, ro))
 	PY
 }
 

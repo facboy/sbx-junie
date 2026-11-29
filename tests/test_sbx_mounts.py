@@ -135,6 +135,16 @@ class MountsTest(unittest.TestCase):
         self.assertIn("not approved", done.stderr)
         self.assertFalse(self.argv.exists())
 
+    def test_a_mounted_symlink_passes_its_canonical_target(self):
+        target = self.project / "real-dir"
+        target.mkdir()
+        (self.project / "link-dir").symlink_to(target)
+        done = self.run_with(["link-dir"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.argv.read_text().splitlines()
+        self.assertIn(str(target.resolve()), args)
+        self.assertNotIn(str(self.project / "link-dir"), args)
+
     def test_relay_secrets_is_refused_even_when_approved(self):
         secrets = self.config / "agent-sbx" / "relay-secrets"
         secrets.mkdir()

@@ -227,11 +227,9 @@ DEFAULT_ALLOW_RPC = (
     "JunieSystemService.getQuotaInfo",
     "JunieSystemService.getFusConsent",
     "JunieSystemService.getProgrammingLanguageGuidelines",
-    "JunieSystemService.getIdeLogs",
     "JunieEditorStateService.getEditorContext",
     "JunieIdeSyncService.markDirty",
     "JunieIdeSyncService.markDirtyAll",
-    "JunieChroniclesService.getUserHistory",
 )
 DISPATCHER_TOOL = "execute_tool"
 TOOL_LIST_MARKER = "Available tools: "
@@ -1060,6 +1058,11 @@ def parse_head(head):
     return lines[0], headers
 
 
+def is_chunked(headers):
+    """Whether `headers` declares chunked transfer coding."""
+    return headers.get(b"transfer-encoding", b"").strip().lower() == b"chunked"
+
+
 def framing_conflict(head):
     """Whether a head names either framing header more than once or both together.
 
@@ -1067,13 +1070,19 @@ def framing_conflict(head):
     its length twice, and the daemon would forward the head with both intact: the
     body it checked and the body the IDE reads could then differ. Sending both
     `Content-Length` and `Transfer-Encoding` creates the same CL.TE / TE.CL
-    ambiguity. No client sends either, so both are refused as unreadable.
+    ambiguity, as does any `Transfer-Encoding` other than `chunked`. No client
+    sends any of these, so all are refused as unreadable.
     """
     seen = {}
     for line in head.split(b"\r\n")[1:]:
-        name = line.partition(b":")[0].strip().lower()
+        name, sep, value = line.partition(b":")
+        if not sep:
+            continue
+        name = name.strip().lower()
         if name in (b"content-length", b"transfer-encoding"):
             seen[name] = seen.get(name, 0) + 1
+            if name == b"transfer-encoding" and value.strip().lower() != b"chunked":
+                return True
     if any(count > 1 for count in seen.values()):
         return True
     return b"content-length" in seen and b"transfer-encoding" in seen
@@ -1085,7 +1094,7 @@ def read_body(conn, headers):
     Returns empty when the message declares no body, which is the ordinary
     shape of a request that carries none.
     """
-    if b"chunked" in headers.get(b"transfer-encoding", b"").lower():
+    if is_chunked(headers):
         return conn.read_chunked()
     length = headers.get(b"content-length")
     if length is None:
@@ -1109,7 +1118,7 @@ def is_bounded(head, headers):
         return True
     if is_event_stream(headers):
         return False
-    return b"chunked" in headers.get(b"transfer-encoding", b"").lower()
+    return is_chunked(headers)
 
 
 def is_event_stream(headers):
@@ -1359,6 +1368,32 @@ PATCH_DIFF_MARKER = re.compile(r"^(?:---|\+\+\+) (?:[ab]/)?(\S.*?)\s*$")
 PATCH_NULL = "/dev/null"
 
 
+def unquote_diff_path(raw, strip_ab=False):
+    """Decode a git C-quoted diff path, returning None if malformed."""
+    path = raw
+    if path.startswith('"'):
+        if len(path) < 2 or not path.endswith('"'):
+            return None
+        inner = path[1:-1]
+        out = []
+        index = 0
+        while index < len(inner):
+            ch = inner[index]
+            if ch == "\\":
+                if index + 1 >= len(inner):
+                    return None
+                nxt = inner[index + 1]
+                out.append({"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}.get(nxt, nxt))
+                index += 2
+            else:
+                out.append(ch)
+                index += 1
+        path = "".join(out)
+    if strip_ab and (path.startswith("a/") or path.startswith("b/")):
+        path = path[2:]
+    return path
+
+
 def patch_paths(body):
     """The paths a patch body writes to, or None when the body cannot be read.
 
@@ -1390,27 +1425,37 @@ def patch_paths(body):
             continue
         git_rename = PATCH_GIT_RENAME_MARKER.match(line)
         if git_rename:
-            paths.append(git_rename.group(1))
+            target = unquote_diff_path(git_rename.group(1))
+            if target is None:
+                unreadable = True
+            else:
+                paths.append(target)
             continue
         diff = PATCH_DIFF_MARKER.match(line)
         if diff and diff.group(1) != PATCH_NULL:
-            paths.append(diff.group(1))
+            target = unquote_diff_path(diff.group(1), strip_ab=True)
+            if target is None:
+                unreadable = True
+            elif target != PATCH_NULL:
+                paths.append(target)
     if unreadable:
         return None
     return paths
 
 
-def patch_body(arguments):
-    """The patch text a call carries, or None.
+def patch_bodies(arguments):
+    """All non-empty patch bodies carried under `PATCH_PARAM_ALIASES`.
 
     The schema names it `input`, with `patch` as an alias for clients that send
-    that instead. Either one is the body to parse.
+    that instead. Returning every present key ensures a caller cannot hide an
+    escaping patch behind a benign alias.
     """
+    bodies = []
     for name in PATCH_PARAM_ALIASES:
         value = arguments.get(name)
         if isinstance(value, str) and value.strip():
-            return value
-    return None
+            bodies.append(value)
+    return bodies
 
 
 def refused_patch(params, tool, root):
@@ -1423,18 +1468,19 @@ def refused_patch(params, tool, root):
     refusal = refused_project(arguments, root)
     if refusal is not None:
         return refusal
-    body = patch_body(arguments)
-    if body is None:
+    bodies = patch_bodies(arguments)
+    if not bodies:
         return None
-    paths = patch_paths(body)
-    if paths is None:
-        return (-32602, PATCH_UNREADABLE)
-    # One escaping target refuses the whole call, as one withheld member refuses a
-    # batch: a patch has no way to drop a file and keep the rest.
     project = project_of(arguments, root)
-    for path in paths:
-        if escapes(path, root if os.path.isabs(path) else project):
-            return (-32602, "Patch target '%s' resolves outside the project" % path)
+    for body in bodies:
+        paths = patch_paths(body)
+        if paths is None:
+            return (-32602, PATCH_UNREADABLE)
+        # One escaping target refuses the whole call, as one withheld member refuses a
+        # batch: a patch has no way to drop a file and keep the rest.
+        for path in paths:
+            if escapes(path, root if os.path.isabs(path) else project):
+                return (-32602, "Patch target '%s' resolves outside the project" % path)
     return None
 
 
@@ -1534,7 +1580,7 @@ def filtered_response(head, body, allow):
     if b"json" not in headers.get(b"content-type", b"").lower():
         return head + body
     content = body
-    if b"chunked" in headers.get(b"transfer-encoding", b"").lower():
+    if is_chunked(headers):
         content = decode_chunked(body)
         if content is None:
             return None
@@ -1664,7 +1710,7 @@ def decode_body(head, body):
     `read_body` returns a chunked body still framed, since that is what has to be
     forwarded on; a caller that needs the message itself strips the framing here.
     """
-    if b"chunked" in parse_head(head)[1].get(b"transfer-encoding", b"").lower():
+    if is_chunked(parse_head(head)[1]):
         return decode_chunked(body)
     return body
 
@@ -1900,7 +1946,7 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None):
         over. The chunks are accumulated here rather than in `read_chunked`, so a
         body that pauses between chunks is not restarted from its first one.
         """
-        if b"chunked" not in headers.get(b"transfer-encoding", b"").lower():
+        if not is_chunked(headers):
             while not finished.is_set():
                 body = read_body(conn, headers)
                 if body is not None:
@@ -2042,7 +2088,7 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None):
         agent thinking looks like. The pump waits until the stream ends, the
         session is over, or the peer goes away.
         """
-        chunked = b"chunked" in headers.get(b"transfer-encoding", b"").lower()
+        chunked = is_chunked(headers)
         # Marked before the head goes out: a refusal written between the head and
         # the first chunk would land in the body just as surely as one written
         # after it.

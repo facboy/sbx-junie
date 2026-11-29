@@ -1218,6 +1218,31 @@ class PatchGateTest(unittest.TestCase):
                      "introspect_schema", "preview_table_data", "get_all_open_file_paths"):
             self.assertFalse(relayd.allowed_tool(tool, relayd.DEFAULT_ALLOW_TOOLS), tool)
 
+    def test_a_quoted_unified_diff_outside_is_refused(self):
+        for target in ('"%s"' % self.outside, '"b/../../escape.txt"'):
+            body = "--- /dev/null\n+++ %s\n+x\n" % target
+            session = self.session()
+            session.send(path_call("apply_patch", input=body))
+            self.assert_refused(session)
+
+    def test_an_unclosed_quoted_diff_path_is_refused(self):
+        body = '--- /dev/null\n+++ "/etc/passwd\n+x\n'
+        session = self.session()
+        session.send(path_call("apply_patch", input=body))
+        self.assert_refused(session)
+
+    def test_a_patch_hiding_escape_in_second_alias_is_refused(self):
+        good = "*** Begin Patch\n*** Add File: inside.txt\n+ok\n*** End Patch"
+        bad = "*** Begin Patch\n*** Add File: ../escape.txt\n+bad\n*** End Patch"
+        session = self.session()
+        session.send(path_call("apply_patch", input=good, patch=bad))
+        self.assert_refused(session)
+
+    def test_framing_conflict_rejects_non_chunked_transfer_encoding(self):
+        for te in (b"chunked, identity", b"xchunked"):
+            head = b"POST /mcp HTTP/1.1\r\nTransfer-Encoding: " + te + b"\r\n\r\n"
+            self.assertTrue(relayd.framing_conflict(head))
+
 
 class RpcAllowTest(unittest.TestCase):
     """The RPC channel refuses a method the allowlist does not name.
@@ -1258,6 +1283,14 @@ class RpcAllowTest(unittest.TestCase):
         session.send(rpc_call("JunieUnknownService.noSuchMethod"))
         self.assertEqual(session.reply_to_client()["error"]["code"], -32601)
         self.assertTrue(session.ide_is_silent())
+
+    def test_ide_logs_and_user_history_are_refused(self):
+        for method in ("JunieSystemService.getIdeLogs",
+                       "JunieChroniclesService.getUserHistory"):
+            session = self.session()
+            session.send(rpc_call(method))
+            self.assertEqual(session.reply_to_client()["error"]["code"], -32601)
+            self.assertTrue(session.ide_is_silent())
 
     def test_a_refused_method_in_a_batch_is_refused_whole(self):
         session = self.session()
