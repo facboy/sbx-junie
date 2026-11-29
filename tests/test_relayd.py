@@ -459,6 +459,16 @@ class ParserTest(unittest.TestCase):
             b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 5\r\n\r\n"))
         self.assertTrue(relayd.framing_conflict(
             b"POST /mcp HTTP/1.1\r\ncontent-length: 2\r\nContent-Length: 5\r\n\r\n"))
+        self.assertTrue(relayd.framing_conflict(
+            b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n"))
+
+    def test_non_digit_content_length_is_rejected(self):
+        near, far = socket.socketpair()
+        self.addCleanup(near.close)
+        self.addCleanup(far.close)
+        conn = relayd.HttpConnection(near)
+        self.assertIsNone(relayd.read_body(conn, {b"content-length": b"+2"}))
+        self.assertIsNone(relayd.read_body(conn, {b"content-length": b"1_0"}))
 
     def test_a_head_with_no_boundary_gives_up_at_the_cap(self):
         near, far = socket.socketpair()
@@ -1163,6 +1173,50 @@ class PatchGateTest(unittest.TestCase):
         raw = session.send(path_call("apply_patch", projectPath=str(self.project),
                                      input=body))
         self.assertEqual(session.forwarded(), raw)
+
+    def test_a_patch_move_to_outside_is_refused(self):
+        body = "*** Begin Patch\n*** Update File: inside.txt\n*** Move to: ../escape.txt\n*** End Patch"
+        session = self.session()
+        session.send(path_call("apply_patch", input=body))
+        self.assert_refused(session)
+
+    def test_a_git_rename_to_outside_is_refused(self):
+        body = "diff --git a/inside.txt b/inside.txt\nrename from inside.txt\nrename to ../escape.txt\n"
+        session = self.session()
+        session.send(path_call("apply_patch", input=body))
+        self.assert_refused(session)
+
+    def test_an_unprefixed_unified_diff_outside_is_refused(self):
+        body = "--- /dev/null\n+++ %s\n+x\n" % self.outside
+        session = self.session()
+        session.send(path_call("apply_patch", input=body))
+        self.assert_refused(session)
+
+    def test_dispatcher_equals_flag_outside_is_refused(self):
+        session = self.session()
+        session.send(path_call("execute_tool",
+                               command="read_file --file_path=%s" % self.outside))
+        self.assert_refused(session)
+
+    def test_dispatcher_unclosed_quote_is_refused(self):
+        session = self.session()
+        session.send(path_call("execute_tool",
+                               command='read_file --file_path "%s' % self.outside))
+        self.assertEqual(session.reply_to_client()["error"]["code"], -32601)
+        self.assertTrue(session.ide_is_silent())
+
+    def test_dispatcher_repeated_flag_with_outside_is_refused(self):
+        session = self.session()
+        session.send(path_call("execute_tool",
+                               command="search_file --paths %s --paths %s"
+                               % (self.outside, self.project / "inside.txt")))
+        self.assert_refused(session)
+
+    def test_default_allow_tools_excludes_database_and_cross_project_tools(self):
+        for tool in ("create_database_connection", "edit_database_connection",
+                     "list_database_connections", "list_recent_sql_queries",
+                     "introspect_schema", "preview_table_data", "get_all_open_file_paths"):
+            self.assertFalse(relayd.allowed_tool(tool, relayd.DEFAULT_ALLOW_TOOLS), tool)
 
 
 class RpcAllowTest(unittest.TestCase):

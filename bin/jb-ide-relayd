@@ -178,21 +178,31 @@ MCP_PORT_UNKNOWN = b"JUNIE-RELAY 1 mcp-port unknown\n"
 DEFAULT_ALLOW_TOOLS = (
     "analyze_calls",
     "apply_patch",
-    "cancel_sql_query",
-    "create_*",
-    "edit_*",
+    "create_changelist",
+    "create_new_file",
+    "create_notebook",
+    "edit_notebook",
     "execute_tool",
-    "fetch_query_result",
-    "get_*",
+    "get_changelists",
+    "get_file_problems",
+    "get_notebook_state",
+    "get_project_dependencies",
+    "get_project_modules",
+    "get_python_environment",
+    "get_repositories",
+    "get_run_configurations",
+    "get_symbol_info",
     "git_status",
-    "introspect_schema",
-    "list_*",
+    "list_directory_tree",
     "open_file_in_editor",
-    "preview_table_data",
-    "read_*",
+    "read_file",
+    "read_notebook",
+    "read_notebook_cell",
     "rename_refactoring",
-    "search_*",
-    "test_database_connection",
+    "search_file",
+    "search_regex",
+    "search_symbol",
+    "search_text",
 )
 # What the plugin may be asked for over the RPC relay, as exact method names. The
 # plugin's dispatch surface is 15 advertised services with 51 methods between
@@ -1051,19 +1061,22 @@ def parse_head(head):
 
 
 def framing_conflict(head):
-    """Whether a head names either framing header more than once.
+    """Whether a head names either framing header more than once or both together.
 
     `parse_head` keeps the last value, which is one reading of a head that names
     its length twice, and the daemon would forward the head with both intact: the
-    body it checked and the body the IDE reads could then differ. No client sends
-    two, so a head that does is refused as unreadable.
+    body it checked and the body the IDE reads could then differ. Sending both
+    `Content-Length` and `Transfer-Encoding` creates the same CL.TE / TE.CL
+    ambiguity. No client sends either, so both are refused as unreadable.
     """
     seen = {}
     for line in head.split(b"\r\n")[1:]:
         name = line.partition(b":")[0].strip().lower()
         if name in (b"content-length", b"transfer-encoding"):
             seen[name] = seen.get(name, 0) + 1
-    return any(count > 1 for count in seen.values())
+    if any(count > 1 for count in seen.values()):
+        return True
+    return b"content-length" in seen and b"transfer-encoding" in seen
 
 
 def read_body(conn, headers):
@@ -1077,10 +1090,9 @@ def read_body(conn, headers):
     length = headers.get(b"content-length")
     if length is None:
         return b""
-    try:
-        return conn.read_exact(int(length))
-    except ValueError:
+    if not length or not length.isdigit():
         return None
+    return conn.read_exact(int(length))
 
 
 def is_bounded(head, headers):
@@ -1158,7 +1170,10 @@ def refused_tool(params, allow):
     command = arguments.get("command") if isinstance(arguments, dict) else None
     if not isinstance(command, str):
         return DISPATCHER_TOOL
-    words = command.strip().split()
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return DISPATCHER_TOOL
     if words and allowed_tool(words[0], allow):
         return None
     return words[0] if words else DISPATCHER_TOOL
@@ -1230,7 +1245,7 @@ def refused_path(params, tool, root):
             return refusal
         target, parsed = dispatcher_call(arguments.get("command"))
         if target is None:
-            return None
+            return (-32602, "Dispatcher command could not be parsed")
         if target == PATCH_TOOL:
             # The dispatcher reaches `apply_patch` too, and its target lives in a
             # body rather than in a parameter.
@@ -1287,12 +1302,12 @@ def project_of(arguments, root):
 
 
 def dispatcher_call(command):
-    """The tool and the `--name value` arguments an `execute_tool` command names.
+    """The tool and the `--name value` / `--name=value` arguments a command names.
 
-    The dispatcher resolves its tool from the first word and each argument from the
-    `--name value` pair that follows, so the path a call reaches is in those pairs
-    rather than in the command line's prefix. Returns (tool, arguments), or
-    (None, None) for a command whose tool cannot be read.
+    The dispatcher resolves its tool from the first word and each argument from
+    `--name value` or `--name=value` pairs that follow. Repeated flags are
+    collected as a list so every occurrence is checked. Returns (tool, arguments),
+    or (None, None) for a command that cannot be parsed.
     """
     if not isinstance(command, str):
         return None, None
@@ -1308,12 +1323,25 @@ def dispatcher_call(command):
     while index < len(rest):
         word = rest[index]
         if word.startswith("--"):
-            key = word[2:]
-            if index + 1 < len(rest):
-                arguments[key] = rest[index + 1]
+            body = word[2:]
+            if "=" in body:
+                key, _, value = body.partition("=")
+                index += 1
+            elif index + 1 < len(rest):
+                key, value = body, rest[index + 1]
                 index += 2
-                continue
-            arguments[key] = ""
+            else:
+                key, value = body, ""
+                index += 1
+            if key in arguments:
+                existing = arguments[key]
+                if isinstance(existing, list):
+                    existing.append(value)
+                else:
+                    arguments[key] = [existing, value]
+            else:
+                arguments[key] = value
+            continue
         index += 1
     return words[0], arguments
 
@@ -1322,8 +1350,10 @@ def dispatcher_call(command):
 # (`*** Add File: x`) and the unified-diff header (`+++ b/x`). A `--- a/x` line
 # names the file being replaced, which is the same target as its `+++ b/x`.
 PATCH_FILE_MARKER = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$")
-PATCH_CONTEXT_MARKER = re.compile(r"^\*\*\* (?:Add|Update|Delete) File:")
-PATCH_DIFF_MARKER = re.compile(r"^(?:---|\+\+\+) ([ab])/(.+?)\s*$")
+PATCH_MOVE_MARKER = re.compile(r"^\*\*\* Move to: (.+?)\s*$")
+PATCH_CONTEXT_MARKER = re.compile(r"^\*\*\* (?:Add|Update|Delete) File:|^\*\*\* Move to:")
+PATCH_GIT_RENAME_MARKER = re.compile(r"^(?:rename|copy) (?:from|to) (.+?)\s*$")
+PATCH_DIFF_MARKER = re.compile(r"^(?:---|\+\+\+) (?:[ab]/)?(\S.*?)\s*$")
 # `/dev/null` is how a diff names a side that does not exist: an added file has no
 # `---` side and a deleted one no `+++` side, so neither names a path to check.
 PATCH_NULL = "/dev/null"
@@ -1335,7 +1365,7 @@ def patch_paths(body):
     `apply_patch` declares only `projectPath`, so its real targets are in this
     body and nowhere else: a gate that trusted the schema would forward a patch
     that adds `../../.ssh/authorized_keys`. Both documented forms are parsed --
-    the apply-patch headers and a unified diff.
+    the apply-patch headers (including Move to) and unified/git diffs.
 
     A body naming an apply-patch header with no path it could read is refused
     rather than forwarded: it names a file this parser cannot resolve, which is
@@ -1350,17 +1380,21 @@ def patch_paths(body):
     # reads the same patch either way; a file name that really contains `\n`
     # reads as two paths, which only ever checks more than the one name.
     for line in re.split(r"\\n|\n", body):
-        marker = PATCH_FILE_MARKER.match(line)
+        marker = PATCH_FILE_MARKER.match(line) or PATCH_MOVE_MARKER.match(line)
         if marker:
             paths.append(marker.group(1))
             continue
         if PATCH_CONTEXT_MARKER.match(line):
-            # An Add/Update/Delete header with no path after it.
+            # An Add/Update/Delete/Move header with no path after it.
             unreadable = True
             continue
+        git_rename = PATCH_GIT_RENAME_MARKER.match(line)
+        if git_rename:
+            paths.append(git_rename.group(1))
+            continue
         diff = PATCH_DIFF_MARKER.match(line)
-        if diff and diff.group(2) != PATCH_NULL:
-            paths.append(diff.group(2))
+        if diff and diff.group(1) != PATCH_NULL:
+            paths.append(diff.group(1))
     if unreadable:
         return None
     return paths
@@ -2104,6 +2138,11 @@ def relay_mcp(conn, instances_dir, digest, allow_state):
         sys.stderr.write("jb-ide-relayd: no built-in MCP server for digest %s (%s)\n"
                          % (digest, outcome))
         return
+    root = project_for_digest(instances_dir, digest)
+    if root is None:
+        conn.close()
+        sys.stderr.write("jb-ide-relayd: no project path for digest %s\n" % digest)
+        return
     try:
         upstream = socket.create_connection(("127.0.0.1", port), timeout=5)
     except OSError as err:
@@ -2115,8 +2154,7 @@ def relay_mcp(conn, instances_dir, digest, allow_state):
     # The project the digest resolves to is the root a call's paths are held to.
     # It is the sandbox's own project, resolved here rather than in the IDE, and a
     # call naming another project that IDE has open is refused against it.
-    splice_mcp(conn, upstream, allow_state.patterns,
-               project_for_digest(instances_dir, digest), auth=auth)
+    splice_mcp(conn, upstream, allow_state.patterns, root, auth=auth)
 
 
 def relay_rpc(conn, instances_dir, digest, allow_state):
