@@ -507,3 +507,95 @@ check whose failure mode is silent.
 - **Which layer grants each reachable host.** A sample of roughly twenty hosts was probed, and
   some answered for reasons this repo does not name. The layers could not be separated from
   inside the sandbox, where `sbx policy ls` is unavailable.
+
+---
+
+## Source review (2026-11-29)
+
+Static review of the current v3 kit/mixin architecture (`agent-sbx.sh`, `setup-agent-sbx.sh`,
+`clear-overlays.sh`, `bin/jb-ide-relayd`, `kit/`, `junie-mixin/`, and `antigravity-mixin/`).
+
+### 13. HTTP request smuggling (CL.TE / TE.CL) in `jb-ide-relayd` — High
+
+`framing_conflict` in `bin/jb-ide-relayd` rejects duplicate `Content-Length` or duplicate
+`Transfer-Encoding` headers, but accepts a request that sends both headers together.
+`read_body` and `read_body_or_lull` prioritize `Transfer-Encoding: chunked` when `"chunked"` is
+present. If the upstream IDE HTTP server prioritizes `Content-Length` (TE.CL), a sandboxed
+client can smuggle a second uninspected HTTP request after the `Content-Length` boundary,
+bypassing `DEFAULT_ALLOW_TOOLS`, `DEFAULT_ALLOW_RPC`, and path gating. `read_body` also parses
+`Content-Length` with `int()`, which accepts `+10` and `1_0` rather than strict ASCII digits.
+
+**Remediation:** Reject any head containing both `content-length` and `transfer-encoding` in
+`framing_conflict`, and require `Content-Length` values to consist solely of ASCII digits.
+
+### 14. `execute_tool` dispatcher argument parsing bypasses path gate — High
+
+`refused_path` and `dispatcher_call` in `bin/jb-ide-relayd` have three parsing gaps:
+
+- `--flag=value` syntax is not parsed: `dispatcher_call` only reads `--key value` as two tokens,
+  so `read_file --file_path=/etc/passwd` sets `key = "file_path=/etc/passwd"`, leaves
+  `arguments.get("file_path")` as `None`, and passes `refused_path`.
+- Parser differential and fail-open on `shlex.split`: `refused_tool` splits on whitespace while
+  `dispatcher_call` uses `shlex.split`. An unclosed quote after the tool name causes
+  `dispatcher_call` to return `(None, None)`, and `refused_path` returns `None` (allowed).
+- Repeated flags overwrite earlier values (`arguments[key] = rest[index + 1]`), so list-valued
+  parameters such as `paths` only check the final occurrence.
+
+**Remediation:** Fail closed in `refused_path` when `dispatcher_call` returns `(None, None)`,
+parse `--key=value`, accumulate repeated flags as lists, and use `shlex.split` in `refused_tool`.
+
+### 15. `apply_patch` path extraction gaps and fail-open `root is None` — Medium
+
+- `patch_paths` in `bin/jb-ide-relayd` matches `*** (Add|Update|Delete) File:` and
+  `(---|+++) ([ab])/`, but misses `*** Move to:`, git `rename to` / `copy to` headers, and
+  unprefixed unified diff headers (`+++ /path/to/file`).
+- `refused_path` and `refused_patch` return `None` (fail-open) when `root is None`, which can
+  occur in `relay_mcp` if `project_for_digest` sees a changed or removed instance file after
+  `mcp_credentials_for_digest`.
+
+**Remediation:** Extract `*** Move to:`, `rename to`, `copy to`, and unprefixed `---`/`+++`
+targets in `patch_paths`, and fail closed when `root is None` or `arguments` is not a dict.
+
+### 16. Broad `DEFAULT_ALLOW_TOOLS` wildcards expose host database and IDE state tools — Medium
+
+`DEFAULT_ALLOW_TOOLS` in `bin/jb-ide-relayd` includes `create_*`, `edit_*`, `get_*`, and `list_*`
+alongside `introspect_schema`, `preview_table_data`, `fetch_query_result`, and
+`test_database_connection`. None of the database tools or `get_all_open_file_paths` /
+`list_recent_sql_queries` appear in `TOOL_PATH_ARGS`. A sandboxed agent can create or modify
+database connections in the host IDE (e.g., SQLite pointing to host files, or JDBC URLs reaching
+`127.0.0.1` or internal LAN services from the host, bypassing `network-policy@1`) and query them.
+
+**Remediation:** Replace wildcards in `DEFAULT_ALLOW_TOOLS` with explicit tool names, excluding
+database connection management and cross-project state tools unless required.
+
+### 17. `com.docker.sandbox/privileged@1` is unconditionally required — Medium
+
+`kit/kit.yaml` marks `com.docker.sandbox/dockerd@1` as `optional: true`, but requires
+`com.docker.sandbox/privileged@1`. On runtimes without `dockerd@1`, this grants privileged
+container capabilities inside the sandbox guest, widening the kernel, device, and virtiofs attack
+surface.
+
+**Remediation:** Mark `privileged@1` optional or move inner-Docker support into an opt-in mixin.
+
+### 18. Host metadata and credential exposure in `agent-sbx.sh` — Medium
+
+- `init_junie_home` copies the full host `~/.junie/sessions/index.jsonl` into `JUNIE_HOME`,
+  exposing session IDs and `projectDir` paths for all other projects on the host even though
+  `session-*` directory links are filtered to the current project.
+- For `antigravity`, `add_gemini_ro_mounts` mounts `antigravity-oauth-token` `:ro` into the
+  sandbox and `init_gemini_home` copies `~/.gemini/config/mcp_config.json`, exposing the host
+  OAuth token and any host MCP server credentials to sandbox processes (unlike `junie` API keys,
+  which use `proxyManaged: true`).
+
+**Remediation:** Filter `index.jsonl` entries to the current project before copying into
+`JUNIE_HOME`, and avoid copying host MCP server credentials into `GEMINI_HOME`.
+
+### 19. Additional observations — Low
+
+- **Symlink TOCTOU in `escapes`:** Because the workspace is writable from the sandbox, a process
+  can race `os.path.realpath` in `bin/jb-ide-relayd` against the host IDE's file open/write by
+  swapping a project file for a symlink.
+- **Host clipboard write access:** `setup-agent-sbx.sh` enables `clipboard.textCopy` unless
+  `AGENT_SBX_NO_CLIPBOARD=1`, allowing sandbox processes to overwrite the host clipboard.
+- **Empty argument in `clear-overlays.sh`:** The name check rejects `/`, `.`, and `..`, but not
+  an empty string `""`, which resolves `dir="${OV_ROOT}/"`.
