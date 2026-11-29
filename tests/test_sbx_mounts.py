@@ -577,10 +577,9 @@ class AgentAndBaseKitTest(unittest.TestCase):
         self.assertEqual((gh / "AGENTS.md").resolve(), (self.gemini_ro / "AGENTS.md").resolve())
         self.assertEqual((gh / "docs").resolve(), (self.junie_ro / "docs").resolve())
         self.assertEqual((gh / "tools").resolve(), (self.junie_ro / "tools").resolve())
-        self.assertEqual(
-            (gh / "antigravity-cli" / "antigravity-oauth-token").resolve(),
-            (self.gemini_ro / "antigravity-cli" / "antigravity-oauth-token").resolve(),
-        )
+        self.assertFalse((gh / "antigravity-cli" / "antigravity-oauth-token").exists())
+        self.assertFalse((gh / "antigravity-cli" / "antigravity-oauth-token").is_symlink())
+        self.assertFalse(any("antigravity-oauth-token" in arg for arg in self.passed_args()))
         self.assertEqual(
             (gh / "antigravity-cli" / "skills").resolve(),
             (self.gemini_ro / "antigravity-cli" / "skills").resolve(),

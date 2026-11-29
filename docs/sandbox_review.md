@@ -541,14 +541,13 @@ management and cross-project state tools.
 
 `kit/kit.yaml` marks `com.docker.sandbox/privileged@1` as `optional: true`.
 
-### 18. Host metadata and credential exposure in `agent-sbx.sh` — partially fixed
+### 18. Host metadata and credential exposure in `agent-sbx.sh` — fixed
 
 - `init_junie_home` filters `~/.junie/sessions/index.jsonl` to entries whose `projectDir` matches
   the current project before writing `JUNIE_HOME/sessions/index.jsonl`.
-- `init_gemini_home` no longer copies `~/.gemini/config/mcp_config.json`, so host MCP server
-  credentials are not exposed. `antigravity-oauth-token` remains mounted `:ro` when present so
-  Antigravity's OAuth mode works; headless runs can use `GEMINI_API_KEY` (`proxyManaged: true`)
-  instead.
+- `init_gemini_home` and `add_gemini_ro_mounts` do not copy `~/.gemini/config/mcp_config.json` and
+  never mount or link `antigravity-oauth-token` (removing any stale link if present). Headless
+  runs use `GEMINI_API_KEY` (`proxyManaged: true`) instead.
 
 ### 19. Additional observations
 

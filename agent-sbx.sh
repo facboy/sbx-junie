@@ -413,7 +413,8 @@ init_gemini_home() {
 				/usr/bin/ln -sfn "${DOT_GEMINI_RO}/${top_name}" "${GEMINI_HOME}/${top_name}"
 			fi
 		done
-		for cli_name in antigravity-oauth-token installation_id skills rules plugins hooks AGENTS.md GEMINI.md; do
+		rm -f "${GEMINI_HOME}/antigravity-cli/antigravity-oauth-token"
+		for cli_name in installation_id skills rules plugins hooks AGENTS.md GEMINI.md; do
 			if [[ -e "${DOT_GEMINI_RO}/antigravity-cli/${cli_name}" ]]; then
 				/usr/bin/ln -sfn "${DOT_GEMINI_RO}/antigravity-cli/${cli_name}" "${GEMINI_HOME}/antigravity-cli/${cli_name}"
 			fi
@@ -604,7 +605,7 @@ add_gemini_ro_mounts() {
 	for top_name in AGENTS.md GEMINI.md; do
 		add_mount "${DOT_GEMINI_RO}/${top_name}" ":ro"
 	done
-	for cli_name in antigravity-oauth-token installation_id skills rules plugins hooks AGENTS.md GEMINI.md; do
+	for cli_name in installation_id skills rules plugins hooks AGENTS.md GEMINI.md; do
 		add_mount "${DOT_GEMINI_RO}/antigravity-cli/${cli_name}" ":ro"
 	done
 }
