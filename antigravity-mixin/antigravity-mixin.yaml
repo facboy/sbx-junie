@@ -37,7 +37,7 @@ capabilities:
 
   - type: com.docker.sandbox/credential@1
     optional: true
-    description: Gemini API key for Antigravity's headless API-key mode
+    description: Google OAuth or Gemini API key for Antigravity
     config:
       service: google
       phase: runtime
@@ -48,6 +48,29 @@ capabilities:
           - domain: generativelanguage.googleapis.com
             header: x-goog-api-key
             format: "%s"
+      oauth:
+        tokenEndpoint:
+          host: oauth2.googleapis.com
+          path: /token
+        resourceHosts:
+          - aicode.googleapis.com
+          - cloudcode-pa.googleapis.com
+          - daily-cloudcode-pa.googleapis.com
+          - generativelanguage.googleapis.com
+          - www.googleapis.com
+        sentinels:
+          accessToken: ya29.sbx-proxy-managed-access-token
+          refreshToken: 1//sbx-proxy-managed-refresh-token
+        credentialFile:
+          path: "~/.gemini/antigravity-cli/antigravity-oauth-token"
+          structure:
+            token:
+              access_token: "{{.AccessToken}}"
+              token_type: "Bearer"
+              refresh_token: "{{.RefreshToken}}"
+              expiry: "2099-01-01T00:00:00Z"
+              expires_in: 3599
+            auth_method: "consumer"
 
   - type: com.docker.sandbox/lifecycle@1
     config:

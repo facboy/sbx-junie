@@ -28,6 +28,11 @@ fi
 
 if [ -n "${GEMINI_HOME:-}" ] && [ -d "${GEMINI_HOME}" ]; then
 	if [ -d "${home}/.gemini" ] && [ ! -L "${home}/.gemini" ]; then
+		if [ -f "${home}/.gemini/antigravity-cli/antigravity-oauth-token" ]; then
+			mkdir -p "${GEMINI_HOME}/antigravity-cli"
+			cp "${home}/.gemini/antigravity-cli/antigravity-oauth-token" \
+				"${GEMINI_HOME}/antigravity-cli/antigravity-oauth-token"
+		fi
 		rm -rf "${home}/.gemini"
 	fi
 	/usr/bin/ln -sfn "${GEMINI_HOME}" "${home}/.gemini"
