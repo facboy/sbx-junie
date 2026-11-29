@@ -15,6 +15,7 @@ capabilities:
     description: Run the in-sandbox Docker engine
 
   - type: com.docker.sandbox/privileged@1
+    optional: true
     description: Run the inner Docker engine on runtimes without dockerd@1
 
   - type: com.docker.sandbox/agent-context@1

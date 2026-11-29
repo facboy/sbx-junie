@@ -35,7 +35,7 @@ is_mounted() {
 }
 
 for name in "${TARGETS[@]}"; do
-	if [[ "${name}" == */* || "${name}" == "." || "${name}" == ".." ]]; then
+	if [[ -z "${name}" || "${name}" == */* || "${name}" == "." || "${name}" == ".." ]]; then
 		echo "clear-overlays: invalid overlay name: ${name}" >&2
 		exit 1
 	fi

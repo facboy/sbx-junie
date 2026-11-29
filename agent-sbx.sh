@@ -348,12 +348,35 @@ init_junie_home() {
 		/usr/bin/ln -sfn "${DOT_JUNIE_RO}/${name}" "${JUNIE_HOME}/${name}"
 	done
 
-	# Seeded only into a home that has no index yet: the CLI writes that file as
-	# it runs, so copying over it on a later run would drop the sessions the
-	# sandbox had recorded.
+	# Seeded only into a home that has no index yet, and filtered to this
+	# project: the host's index.jsonl records every project on the host, so
+	# copying it whole would leak other projects' paths and session metadata.
 	if [[ ! -e "${JUNIE_HOME}/sessions/index.jsonl" &&
 		-f "${DOT_JUNIE_RO}/sessions/index.jsonl" ]]; then
-		cp "${DOT_JUNIE_RO}/sessions/index.jsonl" "${JUNIE_HOME}/sessions/"
+		python3 - "${DOT_JUNIE_RO}/sessions/index.jsonl" "${JUNIE_HOME}/sessions/index.jsonl" "${PWD}" <<-'PY'
+			import json, os, sys
+
+			src, dst, project = sys.argv[1], sys.argv[2], sys.argv[3]
+			wanted = os.path.realpath(project)
+			kept = []
+			try:
+			    with open(src) as handle:
+			        for line in handle:
+			            raw = line.strip()
+			            if not raw:
+			                continue
+			            try:
+			                entry = json.loads(raw)
+			            except ValueError:
+			                continue
+			            recorded = entry.get("projectDir")
+			            if isinstance(recorded, str) and os.path.realpath(recorded) == wanted:
+			                kept.append(raw + "\n")
+			except OSError:
+			    pass
+			with open(dst, "w") as handle:
+			    handle.writelines(kept)
+		PY
 	fi
 
 	# The host's session directories, linked on every run so one recorded after
@@ -399,11 +422,6 @@ init_gemini_home() {
 			-f "${DOT_GEMINI_RO}/antigravity-cli/settings.json" ]]; then
 			cp "${DOT_GEMINI_RO}/antigravity-cli/settings.json" "${GEMINI_HOME}/antigravity-cli/settings.json"
 			chmod u+w "${GEMINI_HOME}/antigravity-cli/settings.json"
-		fi
-		if [[ ! -e "${GEMINI_HOME}/config/mcp_config.json" &&
-			-f "${DOT_GEMINI_RO}/config/mcp_config.json" ]]; then
-			cp "${DOT_GEMINI_RO}/config/mcp_config.json" "${GEMINI_HOME}/config/mcp_config.json"
-			chmod u+w "${GEMINI_HOME}/config/mcp_config.json"
 		fi
 	fi
 }
