@@ -1026,16 +1026,24 @@ class HttpConnection:
         """
         end = self.buffer.find(b"\r\n")
         if end < 0:
+            if len(self.buffer) > MAX_HEAD:
+                return None, False, 0
             return None
+        if end > MAX_HEAD:
+            return None, False, 0
         size = chunk_size(self.buffer[:end])
-        if size is None:
+        if size is None or size > MAX_MESSAGE:
             return None, False, 0
         if size == 0:
             index = end + 2
             while True:
                 stop = self.buffer.find(b"\r\n", index)
                 if stop < 0:
+                    if len(self.buffer) - end > MAX_HEAD:
+                        return None, False, 0
                     return None
+                if stop - end > MAX_HEAD:
+                    return None, False, 0
                 if stop == index:
                     return self.buffer[:stop + 2], True, stop + 2
                 index = stop + 2
@@ -1315,8 +1323,10 @@ def dispatcher_call(command):
 
     The dispatcher resolves its tool from the first word and each argument from
     `--name value` or `--name=value` pairs that follow. Repeated flags are
-    collected as a list so every occurrence is checked. Returns (tool, arguments),
-    or (None, None) for a command that cannot be parsed.
+    collected as a list so every occurrence is checked. Positional arguments,
+    short flags, or valueless flags fail closed as unparseable so a boolean flag
+    cannot shift subsequent `--key value` pairs out of alignment. Returns
+    (tool, arguments), or (None, None) for a command that cannot be parsed.
     """
     if not isinstance(command, str):
         return None, None
@@ -1331,27 +1341,27 @@ def dispatcher_call(command):
     index = 0
     while index < len(rest):
         word = rest[index]
-        if word.startswith("--"):
-            body = word[2:]
-            if "=" in body:
-                key, _, value = body.partition("=")
-                index += 1
-            elif index + 1 < len(rest):
-                key, value = body, rest[index + 1]
-                index += 2
+        if not word.startswith("--") or len(word) == 2:
+            return None, None
+        body = word[2:]
+        if "=" in body:
+            key, _, value = body.partition("=")
+            if not key:
+                return None, None
+            index += 1
+        elif index + 1 < len(rest) and not rest[index + 1].startswith("--"):
+            key, value = body, rest[index + 1]
+            index += 2
+        else:
+            return None, None
+        if key in arguments:
+            existing = arguments[key]
+            if isinstance(existing, list):
+                existing.append(value)
             else:
-                key, value = body, ""
-                index += 1
-            if key in arguments:
-                existing = arguments[key]
-                if isinstance(existing, list):
-                    existing.append(value)
-                else:
-                    arguments[key] = [existing, value]
-            else:
-                arguments[key] = value
-            continue
-        index += 1
+                arguments[key] = [existing, value]
+        else:
+            arguments[key] = value
     return words[0], arguments
 
 
@@ -1368,6 +1378,19 @@ PATCH_DIFF_MARKER = re.compile(r"^(?:---|\+\+\+) (?:[ab]/)?(\S.*?)\s*$")
 PATCH_NULL = "/dev/null"
 
 
+DIFF_ESCAPES = {
+    "a": b"\a",
+    "b": b"\b",
+    "f": b"\f",
+    "n": b"\n",
+    "r": b"\r",
+    "t": b"\t",
+    "v": b"\v",
+    "\\": b"\\",
+    '"': b'"',
+}
+
+
 def unquote_diff_path(raw, strip_ab=False):
     """Decode a git C-quoted diff path, returning None if malformed."""
     path = raw
@@ -1375,7 +1398,7 @@ def unquote_diff_path(raw, strip_ab=False):
         if len(path) < 2 or not path.endswith('"'):
             return None
         inner = path[1:-1]
-        out = []
+        out = bytearray()
         index = 0
         while index < len(inner):
             ch = inner[index]
@@ -1383,12 +1406,24 @@ def unquote_diff_path(raw, strip_ab=False):
                 if index + 1 >= len(inner):
                     return None
                 nxt = inner[index + 1]
-                out.append({"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}.get(nxt, nxt))
-                index += 2
+                if nxt in DIFF_ESCAPES:
+                    out.extend(DIFF_ESCAPES[nxt])
+                    index += 2
+                elif "0" <= nxt <= "7":
+                    oct_end = index + 2
+                    while (oct_end < len(inner)
+                           and oct_end < index + 4
+                           and "0" <= inner[oct_end] <= "7"):
+                        oct_end += 1
+                    out.append(int(inner[index + 1:oct_end], 8) & 0xFF)
+                    index = oct_end
+                else:
+                    out.extend(nxt.encode("utf-8"))
+                    index += 2
             else:
-                out.append(ch)
+                out.extend(ch.encode("utf-8"))
                 index += 1
-        path = "".join(out)
+        path = out.decode("utf-8", "surrogateescape")
     if strip_ab and (path.startswith("a/") or path.startswith("b/")):
         path = path[2:]
     return path
@@ -1432,12 +1467,16 @@ def patch_paths(body):
                 paths.append(target)
             continue
         diff = PATCH_DIFF_MARKER.match(line)
-        if diff and diff.group(1) != PATCH_NULL:
-            target = unquote_diff_path(diff.group(1), strip_ab=True)
-            if target is None:
-                unreadable = True
-            elif target != PATCH_NULL:
-                paths.append(target)
+        if diff:
+            raw_diff = diff.group(1)
+            if not raw_diff.startswith('"') and "\t" in raw_diff:
+                raw_diff = raw_diff.split("\t", 1)[0].rstrip()
+            if raw_diff != PATCH_NULL:
+                target = unquote_diff_path(raw_diff, strip_ab=True)
+                if target is None:
+                    unreadable = True
+                elif target != PATCH_NULL:
+                    paths.append(target)
     if unreadable:
         return None
     return paths
@@ -1958,10 +1997,14 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None):
                     return None
             return None
         raw = []
+        total = 0
         while not finished.is_set():
             frame = conn.read_chunk_frame()
             if frame is not None:
                 data, last = frame
+                total += len(data)
+                if total > MAX_MESSAGE:
+                    return None
                 raw.append(data)
                 if last:
                     return b"".join(raw)
@@ -1993,6 +2036,7 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None):
                 unreadable = framing_conflict(head)
                 body = read_body_or_lull(client_conn, headers)
                 if body is None:
+                    stop()
                     return
                 if body and (allow is not None or methods is not None):
                     # A chunked body arrives still framed and a batch arrives as
@@ -2026,6 +2070,7 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None):
                 if finished.is_set():
                     return
                 if unreadable:
+                    stop()
                     return
                 # A reply the daemon cannot parse cannot be filtered, so the IDE
                 # is asked for one it can read.

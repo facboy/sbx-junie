@@ -499,6 +499,14 @@ class ParserTest(unittest.TestCase):
         conn.buffer = frame * (relayd.MAX_MESSAGE // len(frame) + 2)
         self.assertIsNone(conn.read_chunked())
 
+    def test_oversized_single_chunk_header_is_rejected(self):
+        near, far = socket.socketpair()
+        self.addCleanup(near.close)
+        self.addCleanup(far.close)
+        conn = relayd.HttpConnection(near)
+        conn.buffer = b"%x\r\n" % (relayd.MAX_MESSAGE + 1)
+        self.assertEqual(conn.parse_chunk_frame(), (None, False, 0))
+
     def test_read_chunked_keeps_the_framing(self):
         near, far = socket.socketpair()
         self.addCleanup(near.close)
@@ -1242,6 +1250,42 @@ class PatchGateTest(unittest.TestCase):
         for te in (b"chunked, identity", b"xchunked"):
             head = b"POST /mcp HTTP/1.1\r\nTransfer-Encoding: " + te + b"\r\n\r\n"
             self.assertTrue(relayd.framing_conflict(head))
+
+    def test_dispatcher_valueless_flag_or_positional_arg_is_refused(self):
+        for cmd in (
+            "read_file --bool --file_path %s" % self.outside,
+            "read_file %s" % self.outside,
+            "read_file -f %s" % self.outside,
+        ):
+            session = self.session()
+            session.send(path_call("execute_tool", command=cmd))
+            self.assert_refused(session)
+
+    def test_diff_header_timestamp_and_octal_escape_outside_are_refused(self):
+        (self.project / "escape").symlink_to(self.outside)
+        symlink_escape = "--- /dev/null\n+++ b/escape/secret\t2026-01-01 00:00:00\n+x\n"
+        octal_escape = '--- /dev/null\n+++ "\\057etc\\057passwd"\n+x\n'
+        for body in (symlink_escape, octal_escape):
+            session = self.session()
+            session.send(path_call("apply_patch", input=body))
+            self.assert_refused(session)
+
+    def test_chunked_request_over_max_message_in_splice_is_closed(self):
+        session = self.session()
+        chunk = b"10000\r\n" + b"a" * 0x10000 + b"\r\n"
+        repeats = relayd.MAX_MESSAGE // len(chunk) + 2
+        head = b"POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+        try:
+            session.client.sendall(head + chunk * repeats + b"0\r\n\r\n")
+            session.client.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        try:
+            data = session.client.recv(4096)
+        except ConnectionResetError:
+            data = b""
+        self.assertEqual(data, b"")
+        self.assertTrue(session.ide_is_silent())
 
 
 class RpcAllowTest(unittest.TestCase):

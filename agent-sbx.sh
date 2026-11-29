@@ -338,8 +338,17 @@ provision_relay_secret() {
 }
 RELAY_SECRET="$(provision_relay_secret)"
 
+ensure_real_dir() {
+	local dir="$1"
+	if [[ -L "${dir}" || ( -e "${dir}" && ! -d "${dir}" ) ]]; then
+		rm -f "${dir}"
+	fi
+	mkdir -p "${dir}"
+}
+
 init_junie_home() {
-	mkdir -p "${JUNIE_HOME}/sessions"
+	ensure_real_dir "${JUNIE_HOME}"
+	ensure_real_dir "${JUNIE_HOME}/sessions"
 
 	# `-sfn` per name, so a rerun replaces the links rather than failing on the
 	# ones already there.
@@ -351,6 +360,9 @@ init_junie_home() {
 	# Seeded only into a home that has no index yet, and filtered to this
 	# project: the host's index.jsonl records every project on the host, so
 	# copying it whole would leak other projects' paths and session metadata.
+	if [[ -L "${JUNIE_HOME}/sessions/index.jsonl" ]]; then
+		rm -f "${JUNIE_HOME}/sessions/index.jsonl"
+	fi
 	if [[ ! -e "${JUNIE_HOME}/sessions/index.jsonl" &&
 		-f "${DOT_JUNIE_RO}/sessions/index.jsonl" ]]; then
 		python3 - "${DOT_JUNIE_RO}/sessions/index.jsonl" "${JUNIE_HOME}/sessions/index.jsonl" "${PWD}" <<-'PY'
@@ -374,7 +386,8 @@ init_junie_home() {
 			                kept.append(raw + "\n")
 			except OSError:
 			    pass
-			with open(dst, "w") as handle:
+			fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+			with os.fdopen(fd, "w") as handle:
 			    handle.writelines(kept)
 		PY
 	fi
@@ -392,12 +405,14 @@ init_junie_home() {
 			! -L "${JUNIE_HOME}/sessions/${session##*/}" ]]; then
 			continue
 		fi
-		/usr/bin/ln -sfn "${session}" "${JUNIE_HOME}/sessions/"
+		/usr/bin/ln -sfn "${session}" "${JUNIE_HOME}/sessions/${session##*/}"
 	done
 }
 
 init_gemini_home() {
-	mkdir -p "${GEMINI_HOME}/antigravity-cli" "${GEMINI_HOME}/config"
+	ensure_real_dir "${GEMINI_HOME}"
+	ensure_real_dir "${GEMINI_HOME}/antigravity-cli"
+	ensure_real_dir "${GEMINI_HOME}/config"
 
 	local name
 	for name in AGENTS.md docs tools; do
@@ -419,6 +434,9 @@ init_gemini_home() {
 				/usr/bin/ln -sfn "${DOT_GEMINI_RO}/antigravity-cli/${cli_name}" "${GEMINI_HOME}/antigravity-cli/${cli_name}"
 			fi
 		done
+		if [[ -L "${GEMINI_HOME}/antigravity-cli/settings.json" ]]; then
+			rm -f "${GEMINI_HOME}/antigravity-cli/settings.json"
+		fi
 		if [[ ! -e "${GEMINI_HOME}/antigravity-cli/settings.json" &&
 			-f "${DOT_GEMINI_RO}/antigravity-cli/settings.json" ]]; then
 			cp "${DOT_GEMINI_RO}/antigravity-cli/settings.json" "${GEMINI_HOME}/antigravity-cli/settings.json"

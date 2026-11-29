@@ -594,3 +594,38 @@ other than `chunked`, and callers use an exact `is_chunked` check.
 sandboxes. That exposes instance JSON files for all open JetBrains IDEs on the host (other
 project paths, ports, PIDs, and `rpc_token` for pre-schema-3 plugins, though the IDE's ephemeral
 port is blocked by `network-policy@1`).
+
+### 25. Host symlink-following in `init_junie_home` and `init_gemini_home` — fixed
+
+`JUNIE_HOME` (`_junie`) and `GEMINI_HOME` (`_gemini`) are mounted read-write into the sandbox,
+and `agent-sbx.sh` updates both on the host on subsequent runs. A symlink planted by the sandbox
+at `${JUNIE_HOME}/sessions`, `${GEMINI_HOME}/antigravity-cli`, `index.jsonl`, or `settings.json`
+caused `mkdir -p`, `rm -f`, `ln -sfn`, `cp`, or `open(..., "w")` on the host to modify the
+symlink target outside the state directory. `ensure_real_dir` now removes any symlink before
+`mkdir -p`, `init_junie_home` removes symlinked `index.jsonl` and opens it with `O_NOFOLLOW`,
+and `init_gemini_home` removes symlinked `settings.json` before copying.
+
+### 26. Unbounded chunked buffering in `jb-ide-relayd` — fixed
+
+`HttpConnection.parse_chunk_frame` did not bound chunk-header line length or single-chunk `size`
+against `MAX_HEAD` and `MAX_MESSAGE`, and `read_body_or_lull` accumulated chunked frames without
+enforcing `MAX_MESSAGE`. A client holding its relay secret could send an oversized chunk header
+or unbounded chunks to exhaust host daemon memory. `parse_chunk_frame` now rejects headers over
+`MAX_HEAD` and chunk sizes over `MAX_MESSAGE`, and `read_body_or_lull` enforces `MAX_MESSAGE`
+across accumulated chunks.
+
+### 27. `execute_tool` argument parser desynchronization in `dispatcher_call` — fixed
+
+`dispatcher_call` assumed every `--flag` without `=` consumed the following token as its value
+and ignored non-`--` tokens. A valueless flag before `--file_path` (such as
+`read_file --bool --file_path /etc/passwd`) shifted `--file_path` into `--bool`'s value and
+skipped `/etc/passwd`. `dispatcher_call` now fails closed on positional arguments, short flags,
+or `--flag` tokens without `=` whose next token is absent or starts with `--`.
+
+### 28. `apply_patch` unified-diff timestamp and octal C-escape gaps — fixed
+
+`PATCH_DIFF_MARKER` captured trailing tab-separated timestamps on unquoted `---`/`+++` headers
+(such as `+++ b/escape/secret\t2026-01-01`), so `os.path.realpath` failed to resolve symlinks
+pointing outside the project. `unquote_diff_path` also left git octal C-escapes (such as
+`\057etc\057passwd`) undecoded. `patch_paths` now strips trailing `\t...` on unquoted diff
+headers, and `unquote_diff_path` decodes octal C-escapes.

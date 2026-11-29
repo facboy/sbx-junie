@@ -640,3 +640,54 @@ class AgentAndBaseKitTest(unittest.TestCase):
         state_dirs = [p.name for p in (self.config / "agent-sbx" / "sbx-state").iterdir()]
         self.assertEqual(1, len(state_dirs))
         self.assertTrue(state_dirs[0].startswith("my_project_v2-"), state_dirs[0])
+
+    def test_init_junie_home_replaces_symlinked_sessions_and_index(self):
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        state_dir = next((self.config / "agent-sbx" / "sbx-state").iterdir())
+        junie_home = state_dir / "_junie"
+        host_target = self.home / "host-target"
+        host_target.mkdir()
+        canary = host_target / "canary"
+        canary.write_text("original")
+        sessions_dir = junie_home / "sessions"
+        for child in sessions_dir.iterdir():
+            child.unlink()
+        sessions_dir.rmdir()
+        sessions_dir.symlink_to(host_target)
+        (self.junie_ro / "sessions").mkdir(exist_ok=True)
+        (self.junie_ro / "sessions" / "index.jsonl").write_text(
+            '{"sessionId": "session-1", "projectDir": "%s"}\n' % self.project
+        )
+        (self.junie_ro / "sessions" / "session-1").mkdir()
+
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertFalse(sessions_dir.is_symlink())
+        self.assertTrue(sessions_dir.is_dir())
+        self.assertFalse((host_target / "index.jsonl").exists())
+        self.assertFalse((host_target / "session-1").exists())
+
+    def test_init_gemini_home_replaces_symlinked_antigravity_cli_and_settings(self):
+        done = self.run_script(["--agent", "agy"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        state_dir = next((self.config / "agent-sbx" / "sbx-state").iterdir())
+        gemini_home = state_dir / "_gemini"
+        host_target = self.home / "host-gemini-target"
+        host_target.mkdir()
+        (host_target / "antigravity-oauth-token").write_text("keep")
+        cli_dir = gemini_home / "antigravity-cli"
+        for child in cli_dir.iterdir():
+            child.unlink()
+        cli_dir.rmdir()
+        cli_dir.symlink_to(host_target)
+        settings_src = self.gemini_ro / "antigravity-cli" / "settings.json"
+        if not settings_src.exists():
+            settings_src.write_text('{"a": 1}\n')
+
+        done = self.run_script(["--agent", "agy"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertFalse(cli_dir.is_symlink())
+        self.assertTrue(cli_dir.is_dir())
+        self.assertTrue((host_target / "antigravity-oauth-token").exists())
+        self.assertFalse((host_target / "settings.json").exists())
