@@ -13,7 +13,9 @@ The declarations live in [`kit.yaml`](kit.yaml) and the companion recipe in [`ki
 
 ## Usage
 
-Run via [`../agent-sbx.sh`](../agent-sbx.sh), which prepares host mounts and overlays and composes `./kit` with either [`../junie-mixin`](../junie-mixin) or [`../antigravity-mixin`](../antigravity-mixin):
+Run via [`../agent-sbx.sh`](../agent-sbx.sh), which prepares host mounts and overlays and composes
+`ghcr.io/facboy/agent-sbx:latest` (or `./kit` via `--base-kit ./kit`) with either
+[`../junie-mixin`](../junie-mixin) or [`../antigravity-mixin`](../antigravity-mixin):
 
 ```console
 ~/git/sbx-junie/agent-sbx.sh                # Junie (default)

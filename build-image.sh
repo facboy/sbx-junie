@@ -7,7 +7,7 @@ KIT="${SCRIPT_DIR}/kit"
 
 # The image the spec names, so a plain run rebuilds what the sandbox boots.
 # `IMAGE` names another tag, and any argument is passed to `docker buildx build`.
-IMAGE="${IMAGE:-docker.io/facboy/agent-sbx:latest}"
+IMAGE="${IMAGE:-ghcr.io/facboy/agent-sbx:latest}"
 
 docker buildx build --pull -f "${KIT}/kit.yaml" --tag "${IMAGE}" "$@" "${KIT}"
 

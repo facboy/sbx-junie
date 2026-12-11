@@ -19,6 +19,7 @@ FROM ${BASE_IMAGE}
 # build arg, visible only to FROM lines. Without this, the LABEL below would
 # expand to an empty string.
 ARG BASE_IMAGE
+ARG BASE_IMAGE_DIGEST=""
 
 # The Playwright release whose dependency set this image installs. The set
 # tracks that release, so this belongs beside the spec's pinned Playwright: when
@@ -44,6 +45,7 @@ USER root
 # and block glyphs a terminal UI draws, and DejaVu is the usual fallback.
 RUN export DEBIAN_FRONTEND=noninteractive \
  && apt-get update \
+ && apt-get upgrade -y --no-install-recommends -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
  && npm install -g "playwright@${PLAYWRIGHT_VERSION}" \
  && npx playwright install-deps chromium firefox webkit \
  && apt-get install -y --no-install-recommends fonts-dejavu-core \
@@ -93,5 +95,8 @@ LABEL com.docker.sandboxes.start-docker="true"
 # Nothing in sbx reads this; records what the floating base resolved to at build
 # time, which is the one place the produced image says what it was built on.
 LABEL com.docker.sandboxes.base="${BASE_IMAGE}"
+LABEL org.opencontainers.image.source="https://github.com/facboy/sbx-junie"
+LABEL org.opencontainers.image.base.name="${BASE_IMAGE}"
+LABEL org.opencontainers.image.base.digest="${BASE_IMAGE_DIGEST}"
 
 ENTRYPOINT ["/usr/local/bin/sbx-entrypoint"]

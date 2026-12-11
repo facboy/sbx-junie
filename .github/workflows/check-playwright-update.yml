@@ -1,0 +1,75 @@
+name: Check Playwright update
+
+on:
+  schedule:
+    - cron: "30 4 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: check-playwright-update
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check npm for latest Playwright and open PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          LATEST=$(curl -fsSL https://registry.npmjs.org/playwright/latest | jq -r '.version')
+          if ! [[ "${LATEST}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected Playwright version from npm: '${LATEST}'"
+            exit 1
+          fi
+
+          CURRENT=$(sed -n 's/^ARG PLAYWRIGHT_VERSION=//p' kit/kit.dockerfile)
+          if [ -z "${CURRENT}" ]; then
+            echo "::error::Could not read ARG PLAYWRIGHT_VERSION from kit/kit.dockerfile"
+            exit 1
+          fi
+
+          if [ "${CURRENT}" = "${LATEST}" ]; then
+            echo "Playwright is up to date (${CURRENT})." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          sed -i "s/^ARG PLAYWRIGHT_VERSION=.*/ARG PLAYWRIGHT_VERSION=${LATEST}/" kit/kit.dockerfile
+          grep -q "^ARG PLAYWRIGHT_VERSION=${LATEST}$" kit/kit.dockerfile
+
+          BRANCH="chore/bump-playwright"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "${BRANCH}"
+          git add kit/kit.dockerfile
+          git commit -m "Bump Playwright to ${LATEST}"
+          git push --force origin "HEAD:${BRANCH}"
+
+          TITLE="Bump Playwright to ${LATEST}"
+          BODY=$(cat <<EOF
+          Updates \`PLAYWRIGHT_VERSION\` in \`kit/kit.dockerfile\` from \`${CURRENT}\` to \`${LATEST}\`.
+
+          After merging, refresh the host browser cache so it matches the new container libraries:
+
+          \`\`\`console
+          npx playwright@${LATEST} install
+          \`\`\`
+          EOF
+          )
+
+          PR_NUM=$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')
+          if [ -n "${PR_NUM}" ]; then
+            gh pr edit "${PR_NUM}" --title "${TITLE}" --body "${BODY}"
+          else
+            gh pr create --base main --head "${BRANCH}" --title "${TITLE}" --body "${BODY}"
+          fi
+
+          echo "Opened/updated PR to bump Playwright from ${CURRENT} to ${LATEST}." >> "$GITHUB_STEP_SUMMARY"

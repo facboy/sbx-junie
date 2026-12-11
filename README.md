@@ -65,9 +65,15 @@ would put another project's history in this sandbox.
 ```
 
 It builds [`kit/kit.yaml`](kit/kit.yaml) (and its companion [`kit/kit.dockerfile`](kit/kit.dockerfile))
-via `docker buildx build` into `docker.io/facboy/agent-sbx:latest`. `IMAGE=me/junie-sbx:test` tags
+via `docker buildx build` into `ghcr.io/facboy/agent-sbx:latest`. `IMAGE=me/junie-sbx:test` tags
 it otherwise, and any argument reaches `docker buildx build` — `./build-image.sh --no-cache` after a
 base bump, or `--build-arg PLAYWRIGHT_VERSION=<release>` to move the pinned release.
+
+`agent-sbx.sh` defaults `--base-kit` to `ghcr.io/facboy/agent-sbx:latest` while keeping the agent
+mixins local (`./junie-mixin`, `./antigravity-mixin`); pass `--base-kit ./kit` to build the base
+workload locally from source. GitHub Actions rebuilds and pushes `ghcr.io/facboy/agent-sbx:latest`
+on `kit/` pushes and on daily checks when `docker/sandbox-templates:shell-docker` or `apt` packages
+update, and opens a PR when a new Playwright release is published to npm.
 
 Local `sbx run ./kit --kit ./junie-mixin` builds source-form v3 kits on demand when pointed at
 directories, so updating `junie` or `agy` on the host never requires rebuilding the base image.
@@ -87,7 +93,7 @@ Options and environment overrides:
 - `--agent <junie|antigravity|agy>` (or `AGENT_SBX_AGENT`) — selects which agent mixin to compose
   (`junie-mixin` or `antigravity-mixin`) and sets `SBX_AGENT` for the entrypoint dispatcher.
 - `--base-kit <kit>` (or `AGENT_SBX_BASE_KIT`) — composes the chosen mixin onto any v3 base workload
-  instead of `~/git/sbx-junie/kit` (for example `docker/sbx-kit-shell:1.0.4`).
+  instead of `ghcr.io/facboy/agent-sbx:latest` (for example `./kit` or `docker/sbx-kit-shell:1.0.4`).
 - `--name <name>` (or `AGENT_SBX_NAME`) — sets the `sbx` sandbox name (defaults to
   `<agent>-<project>`, with characters outside `[A-Za-z0-9.-]` replaced by `-`, so `junie` and
   `antigravity` sandboxes in the same directory do not collide).

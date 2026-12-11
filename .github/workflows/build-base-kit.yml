@@ -1,0 +1,206 @@
+name: Build base kit
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'kit/**'
+      - '.github/workflows/build-base-kit.yml'
+  pull_request:
+    paths:
+      - 'kit/**'
+      - '.github/workflows/build-base-kit.yml'
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: Rebuild without cache and push even if upstream is unchanged
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: build-base-kit-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      base_digest: ${{ steps.digest.outputs.digest }}
+      should_build: ${{ steps.decide.outputs.should_build }}
+      no_cache: ${{ steps.decide.outputs.no_cache }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - name: Log in to GHCR
+        if: github.event_name == 'schedule'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve upstream shell-docker digest
+        id: digest
+        run: |
+          set -euo pipefail
+          digest=$(docker buildx imagetools inspect --raw docker/sandbox-templates:shell-docker \
+            | jq -r '(.manifests // [] | map(select(.platform.os == "linux" and .platform.architecture == "amd64")) | .[0].digest) // empty')
+          if [ -z "$digest" ]; then
+            digest=$(docker buildx imagetools inspect docker/sandbox-templates:shell-docker --format '{{.Manifest.Digest}}')
+          fi
+          if [ -z "$digest" ]; then
+            echo "::error::Failed to resolve digest for docker/sandbox-templates:shell-docker"
+            exit 1
+          fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to build
+        id: decide
+        env:
+          BASE_DIGEST: ${{ steps.digest.outputs.digest }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agent-sbx:latest"
+
+          if [ "${GITHUB_EVENT_NAME}" != "schedule" ]; then
+            should_build=true
+            if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${FORCE_REBUILD}" = "true" ]; then
+              no_cache=true
+            else
+              no_cache=false
+            fi
+            reason="${GITHUB_EVENT_NAME}"
+          else
+            if ! docker pull "${IMAGE}"; then
+              should_build=true
+              no_cache=true
+              reason="no published image found"
+            else
+              current_digest=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "${IMAGE}")
+              if [ "${current_digest}" != "${BASE_DIGEST}" ]; then
+                should_build=true
+                no_cache=true
+                reason="upstream shell-docker digest changed"
+              elif docker run --rm --user root --entrypoint sh "${IMAGE}" -c 'apt-get update -qq && apt-get -s -qq upgrade | grep -q "^Inst "'; then
+                should_build=true
+                no_cache=true
+                reason="apt package updates available"
+              else
+                should_build=false
+                no_cache=false
+                reason="up to date"
+              fi
+            fi
+          fi
+
+          echo "should_build=${should_build}" >> "$GITHUB_OUTPUT"
+          echo "no_cache=${no_cache}" >> "$GITHUB_OUTPUT"
+          echo "reason=${reason}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Base kit check"
+            echo "- **Should build:** \`${should_build}\`"
+            echo "- **No cache:** \`${no_cache}\`"
+            echo "- **Reason:** ${reason}"
+            echo "- **Upstream \`shell-docker\` digest:** \`${BASE_DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and verify (linux/amd64)
+        env:
+          BASE_DIGEST: ${{ needs.check.outputs.base_digest }}
+          NO_CACHE: ${{ needs.check.outputs.no_cache }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          args=(
+            buildx build
+            --platform linux/amd64
+            --pull
+            -f kit/kit.yaml
+            --build-arg "BASE_IMAGE_DIGEST=${BASE_DIGEST}"
+            --load
+            -t agent-sbx:verify
+          )
+          if [ "${NO_CACHE}" = "true" ]; then
+            args+=(--no-cache)
+          else
+            args+=(--cache-from type=gha)
+          fi
+          if [ "${IS_PR}" != "true" ]; then
+            args+=(--cache-to type=gha,mode=max)
+          fi
+          args+=(kit)
+
+          docker "${args[@]}"
+
+          user=$(docker inspect --format '{{ .Config.User }}' agent-sbx:verify)
+          [ "${user}" = "agent" ] || { echo "::error::Expected user 'agent', got '${user}'"; exit 1; }
+
+          entrypoint=$(docker inspect --format '{{ if .Config.Entrypoint }}{{ index .Config.Entrypoint 0 }}{{ end }}' agent-sbx:verify)
+          [ "${entrypoint}" = "/usr/local/bin/sbx-entrypoint" ] || { echo "::error::Expected entrypoint '/usr/local/bin/sbx-entrypoint', got '${entrypoint}'"; exit 1; }
+
+          flavor=$(docker inspect --format '{{ index .Config.Labels "com.docker.sandboxes.flavor" }}' agent-sbx:verify)
+          [ "${flavor}" = "agent-sbx" ] || { echo "::error::Expected flavor 'agent-sbx', got '${flavor}'"; exit 1; }
+
+          start_docker=$(docker inspect --format '{{ index .Config.Labels "com.docker.sandboxes.start-docker" }}' agent-sbx:verify)
+          [ "${start_docker}" = "true" ] || { echo "::error::Expected start-docker 'true', got '${start_docker}'"; exit 1; }
+
+          digest_label=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.base.digest" }}' agent-sbx:verify)
+          [ "${digest_label}" = "${BASE_DIGEST}" ] || { echo "::error::Expected base digest label '${BASE_DIGEST}', got '${digest_label}'"; exit 1; }
+
+          docker run --rm --entrypoint sh agent-sbx:verify -c \
+            'test -x /usr/local/bin/sbx-entrypoint && command -v dockerd >/dev/null && command -v docker >/dev/null'
+
+      - name: Push to GHCR
+        if: github.event_name != 'pull_request'
+        env:
+          BASE_DIGEST: ${{ needs.check.outputs.base_digest }}
+          REASON: ${{ needs.check.outputs.reason }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          IMAGE="ghcr.io/${OWNER}/agent-sbx"
+          DATED="$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+
+          docker buildx build \
+            --platform linux/amd64 \
+            -f kit/kit.yaml \
+            --build-arg "BASE_IMAGE_DIGEST=${BASE_DIGEST}" \
+            --cache-from type=gha \
+            --push \
+            -t "${IMAGE}:latest" \
+            -t "${IMAGE}:${DATED}" \
+            kit
+
+          {
+            echo "### Published base kit"
+            echo "- **Reason:** ${REASON}"
+            echo "- **Tags:** \`${IMAGE}:latest\`, \`${IMAGE}:${DATED}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
