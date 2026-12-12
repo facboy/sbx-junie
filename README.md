@@ -406,6 +406,44 @@ systemctl --user restart jb-ide-relayd
 
 The sandbox's watcher picks the work up within a tick, without restarting the sandbox.
 
+### WSL2 Native Mode
+
+When PyCharm or GoLand runs on Windows against a WSL2 project (`//wsl.localhost/<distro>/...`)
+with `networkingMode=mirrored` in `.wslconfig`, `jb-ide-relayd` stays inside WSL2 and reads
+Windows IDE instance metadata and `pair_socket` tokens through
+[`win-bridge/`](win-bridge/main.go). Neither `[automount]` nor `[interop]` needs to be enabled
+in WSL2.
+
+1. In the Windows IDE, open **Registry...** (`Ctrl+Shift+A`) and enable `junie.ide.rpc.server.optIn`,
+   then restart the IDE with your WSL2 project open.
+2. Build the windowless Windows binary from WSL2 (or download `jb-ide-win-bridge.exe` and
+   `SHA256SUMS` from the rolling `win-bridge-latest` GitHub release, rebuilt by GitHub Actions on
+   `win-bridge/` changes and weekly Go updates):
+
+   ```console
+   ./win-bridge/build.sh
+   ```
+
+3. Run `jb-ide-win-bridge.exe` on Windows (for example via Task Scheduler at logon). On first run
+   it creates `%USERPROFILE%\.config\agent-sbx\win-bridge.secret`.
+4. Copy that 64-character hex secret into WSL2 at
+   `${XDG_CONFIG_HOME:-~/.config}/agent-sbx/win-bridge.secret` (`chmod 600`) and enable the bridge
+   in `${XDG_CONFIG_HOME:-~/.config}/agent-sbx/relayd.toml`:
+
+   ```toml
+   win_bridge_addr = "127.0.0.1:27184"
+   wsl_distro = "Ubuntu" # required under systemd --user, which does not inherit $WSL_DISTRO_NAME
+   ```
+
+   (`wsl_distro` defaults to `$WSL_DISTRO_NAME` when unset, and `win_bridge_secret_file` defaults to
+   `${XDG_CONFIG_HOME:-~/.config}/agent-sbx/win-bridge.secret`.)
+5. Restart `jb-ide-relayd` and approve the pairing dialog in the Windows IDE when it first connects;
+   the built-in MCP mirror appears after pairing is approved.
+
+To update the Go toolchain version for the Windows binary, bump the `go` directive in
+[`win-bridge/go.mod`](win-bridge/go.mod) and re-run `./win-bridge/build.sh` (with a newer local
+Go install or `GOTOOLCHAIN=auto`).
+
 ## Tests
 
 The daemon's parsers and allowlist, the byte splice both relay halves carry, the endpoint's

@@ -219,16 +219,14 @@ sync_antigravity_mcp_config() {
 	PY
 }
 
-if ! host_dir=$(find_host_dir) || [ ! -d "$host_dir" ]; then
-	sync_antigravity_mcp_config clear
-	exit 0
-fi
+host_dir=$(find_host_dir 2>/dev/null) || host_dir=""
 
 mkdir -p "$instances_dir" "$records_dir"
 relays=$(mktemp)
 wanted=$(mktemp)
 pairs=$(mktemp)
 paircandidates=$(mktemp)
+remote_instances=$(mktemp)
 
 # The watcher's pidfile names that process only while it runs. Left behind, a
 # `SIGTERM` would have the next start read a pid some later process happened to
@@ -242,7 +240,7 @@ release_watcher_pidfile() {
 	[ "${recorded:-}" = "$$" ] || return 0
 	rm -f "$watcher_pidfile"
 }
-trap 'rm -f "$relays" "$wanted" "$pairs" "$paircandidates"; release_watcher_pidfile' EXIT
+trap 'rm -f "$relays" "$wanted" "$pairs" "$paircandidates" "$remote_instances"; release_watcher_pidfile' EXIT
 
 # The protocol version the daemon must speak for the MCP preambles to be
 # answered. A daemon that does not know them closes those connections silently,
@@ -561,13 +559,34 @@ stop_pair_bridge() {
 	rm -f "$record"
 }
 
-# One pass over the host's instance files. Returns early rather than exiting when
-# the daemon is down, so that a watcher retries it on the next tick.
+fetch_daemon_instances() {
+	python3 -c '
+import os, socket, sys
+try:
+    conn = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5)
+    conn.sendall(("JUNIE-RELAY 1 instances %s\n" % os.environ["JB_IDE_RELAY_SECRET"]).encode("ascii"))
+    buf = bytearray()
+    while len(buf) < (4 << 20):
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if b"\n" in chunk:
+            break
+    line = bytes(buf).split(b"\n", 1)[0].rstrip(b"\r")
+    prefix = b"JUNIE-RELAY 1 instances "
+    if line.startswith(prefix):
+        sys.stdout.buffer.write(line[len(prefix):])
+    else:
+        sys.stdout.write("[]")
+except Exception:
+    sys.stdout.write("[]")' "$ide_host" "$relay_port" 2>/dev/null
+}
+
+# One pass over the host's instance files (or daemon `instances` on v5+). Returns
+# early rather than exiting when the daemon is down, so that a watcher retries it
+# on the next tick.
 relay_pass() {
-	if [ ! -d "$host_dir" ]; then
-		sync_antigravity_mcp_config clear
-		return 0
-	fi
 	if ! daemon_healthy; then
 		sync_antigravity_mcp_config clear
 		return 0
@@ -592,32 +611,58 @@ relay_pass() {
 		sync_antigravity_mcp_config clear
 		return 0
 	fi
+	if [ "$version" -lt 5 ] && { [ -z "$host_dir" ] || [ ! -d "$host_dir" ]; }; then
+		sync_antigravity_mcp_config clear
+		return 0
+	fi
 
 	: >"$relays"
 	: >"$wanted"
 	: >"$pairs"
 	: >"$paircandidates"
+	if [ "$version" -ge 5 ]; then
+		fetch_daemon_instances >"$remote_instances"
+	else
+		: >"$remote_instances"
+	fi
 
 	# The instances naming this sandbox's own project, as "<digest>\t<path>"
 	# lines: tab-separated so a project path with spaces stays one field.
-	python3 - "$host_dir" "$sandbox_project" <<-'PY' >"$wanted"
+	python3 - "$host_dir" "$sandbox_project" "$remote_instances" "$version" <<-'PY' >"$wanted"
 		import glob, hashlib, json, os, sys
 
-		host_dir, sandbox_project = sys.argv[1], sys.argv[2]
+		host_dir, sandbox_project, remote_path, version = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 		sandbox_root = os.path.realpath(sandbox_project)
 
-		for source in sorted(glob.glob(os.path.join(host_dir, "*.json"))):
+		if version >= 5:
 		    try:
-		        with open(source) as handle:
-		            project = json.load(handle).get("project_path")
+		        with open(remote_path) as handle:
+		            entries = json.load(handle)
 		    except Exception:
-		        continue
-		    if not isinstance(project, str):
-		        continue
-		    resolved = os.path.realpath(project)
-		    if resolved != sandbox_root and not resolved.startswith(sandbox_root + os.sep):
-		        continue
-		    print(hashlib.md5(project.encode()).hexdigest(), project, sep="\t")
+		        entries = []
+		    for info in entries if isinstance(entries, list) else []:
+		        if not isinstance(info, dict):
+		            continue
+		        project = info.get("project_path")
+		        if not isinstance(project, str):
+		            continue
+		        resolved = os.path.realpath(project)
+		        if resolved != sandbox_root and not resolved.startswith(sandbox_root + os.sep):
+		            continue
+		        print(hashlib.md5(project.encode()).hexdigest(), project, sep="\t")
+		else:
+		    for source in sorted(glob.glob(os.path.join(host_dir, "*.json"))):
+		        try:
+		            with open(source) as handle:
+		                project = json.load(handle).get("project_path")
+		        except Exception:
+		            continue
+		        if not isinstance(project, str):
+		            continue
+		        resolved = os.path.realpath(project)
+		        if resolved != sandbox_root and not resolved.startswith(sandbox_root + os.sep):
+		            continue
+		        print(hashlib.md5(project.encode()).hexdigest(), project, sep="\t")
 	PY
 
 	while IFS="$tab" read -r digest project; do
@@ -653,10 +698,11 @@ relay_pass() {
 	# here and the published instance file names that instead. A project whose IDE
 	# publishes none is left alone: a plugin below schema 3 puts its token in the
 	# file, and the CLI falls back to it.
-	python3 - "$host_dir" "$sandbox_project" "$relays" <<-'PY' >"$paircandidates"
+	python3 - "$host_dir" "$sandbox_project" "$relays" "$remote_instances" "$version" <<-'PY' >"$paircandidates"
 		import glob, hashlib, json, os, sys
 
-		host_dir, sandbox_project, relays_path = sys.argv[1], sys.argv[2], sys.argv[3]
+		host_dir, sandbox_project, relays_path, remote_path, version = (
+		    sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]))
 		sandbox_root = os.path.realpath(sandbox_project)
 
 		served = set()
@@ -664,31 +710,49 @@ relay_pass() {
 		    for line in handle:
 		        served.add(line.split("\t", 1)[0])
 
-		newest = {}
-		for source in sorted(glob.glob(os.path.join(host_dir, "*.json"))):
+		if version >= 5:
 		    try:
-		        with open(source) as handle:
-		            info = json.load(handle)
-		        project = info["project_path"]
-		        port = int(info["port"])
+		        with open(remote_path) as handle:
+		            entries = json.load(handle)
 		    except Exception:
-		        continue
-		    if not isinstance(project, str):
-		        continue
-		    resolved = os.path.realpath(project)
-		    if resolved != sandbox_root and not resolved.startswith(sandbox_root + os.sep):
-		        continue
-		    digest = hashlib.md5(project.encode()).hexdigest()
-		    if digest not in served:
-		        continue
-		    path = info.get("pair_socket")
-		    if not isinstance(path, str) or not path:
-		        continue
-		    stamp = (os.stat(source).st_mtime, port)
-		    if digest not in newest or stamp > newest[digest]:
-		        newest[digest] = stamp
-		for digest in newest:
-		    print(digest)
+		        entries = []
+		    for info in entries if isinstance(entries, list) else []:
+		        if not isinstance(info, dict):
+		            continue
+		        project = info.get("project_path")
+		        if not isinstance(project, str):
+		            continue
+		        digest = hashlib.md5(project.encode()).hexdigest()
+		        if digest not in served:
+		            continue
+		        if info.get("has_pair_socket"):
+		            print(digest)
+		else:
+		    newest = {}
+		    for source in sorted(glob.glob(os.path.join(host_dir, "*.json"))):
+		        try:
+		            with open(source) as handle:
+		                info = json.load(handle)
+		            project = info["project_path"]
+		            port = int(info["port"])
+		        except Exception:
+		            continue
+		        if not isinstance(project, str):
+		            continue
+		        resolved = os.path.realpath(project)
+		        if resolved != sandbox_root and not resolved.startswith(sandbox_root + os.sep):
+		            continue
+		        digest = hashlib.md5(project.encode()).hexdigest()
+		        if digest not in served:
+		            continue
+		        path = info.get("pair_socket")
+		        if not isinstance(path, str) or not path:
+		            continue
+		        stamp = (os.stat(source).st_mtime, port)
+		        if digest not in newest or stamp > newest[digest]:
+		            newest[digest] = stamp
+		    for digest in newest:
+		        print(digest)
 	PY
 
 	while IFS= read -r digest; do
@@ -732,10 +796,11 @@ relay_pass() {
 		rm -f "$record"
 	done
 
-	python3 - "$host_dir" "$instances_dir" "$relays" "$pairs" <<-'PY'
+	python3 - "$host_dir" "$instances_dir" "$relays" "$pairs" "$remote_instances" "$version" <<-'PY'
 		import glob, hashlib, json, os, sys
 
-		host_dir, instances_dir, relays_path, pairs_path = sys.argv[1:5]
+		host_dir, instances_dir, relays_path, pairs_path, remote_path, version = (
+		    sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6]))
 
 		# "<digest>\t<project_path>\t<relay_port>\t<relay_pid>", one line each.
 		served = {}
@@ -744,29 +809,47 @@ relay_pass() {
 		        digest, project, relay_port, relay_pid = line.split("\t", 3)
 		        served[digest] = (int(relay_port), int(relay_pid))
 
-		# Index the file to publish per digest, taking the one the host daemon
-		# resolves that digest to -- the newest file naming the project, tie-broken
-		# by port -- since that is the IDE the connection is spliced to. The CLI
-		# authenticates with the token published here, so a token from any other
-		# file is one that IDE refuses: an IDE with the project open twice is what
-		# produced the 401 this avoids. Keying by digest rather than by path still
-		# leaves one file per project, even when the host has it open in two IDEs.
 		newest = {}
-		for source in sorted(glob.glob(os.path.join(host_dir, "*.json"))):
+		if version >= 5:
 		    try:
-		        with open(source) as handle:
-		            info = json.load(handle)
-		        port = int(info["port"])
-		        if not 1 <= port <= 65535:
-		            continue
-		        digest = hashlib.md5(info["project_path"].encode()).hexdigest()
+		        with open(remote_path) as handle:
+		            entries = json.load(handle)
 		    except Exception:
-		        continue
-		    if digest not in served:
-		        continue
-		    stamp = (os.stat(source).st_mtime, port)
-		    if digest not in newest or stamp > newest[digest][0]:
-		        newest[digest] = (stamp, info)
+		        entries = []
+		    for info in entries if isinstance(entries, list) else []:
+		        if not isinstance(info, dict):
+		            continue
+		        project = info.get("project_path")
+		        if not isinstance(project, str):
+		            continue
+		        digest = hashlib.md5(project.encode()).hexdigest()
+		        if digest not in served:
+		            continue
+		        info.pop("has_pair_socket", None)
+		        newest[digest] = ((0, 0), info)
+		else:
+		    # Index the file to publish per digest, taking the one the host daemon
+		    # resolves that digest to -- the newest file naming the project, tie-broken
+		    # by port -- since that is the IDE the connection is spliced to. The CLI
+		    # authenticates with the token published here, so a token from any other
+		    # file is one that IDE refuses: an IDE with the project open twice is what
+		    # produced the 401 this avoids. Keying by digest rather than by path still
+		    # leaves one file per project, even when the host has it open in two IDEs.
+		    for source in sorted(glob.glob(os.path.join(host_dir, "*.json"))):
+		        try:
+		            with open(source) as handle:
+		                info = json.load(handle)
+		            port = int(info["port"])
+		            if not 1 <= port <= 65535:
+		                continue
+		            digest = hashlib.md5(info["project_path"].encode()).hexdigest()
+		        except Exception:
+		            continue
+		        if digest not in served:
+		            continue
+		        stamp = (os.stat(source).st_mtime, port)
+		        if digest not in newest or stamp > newest[digest][0]:
+		            newest[digest] = (stamp, info)
 
 		# The pair socket to publish per digest, which is the sandbox-side one the
 		# bridge bound rather than the host path the plugin named: that path names

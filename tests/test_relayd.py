@@ -1441,3 +1441,269 @@ class ToolCoverageTest(unittest.TestCase):
     def test_a_body_gated_tool_is_not_also_mapped_by_parameter(self):
         self.assertEqual(set(), set(relayd.TOOL_PATH_ARGS) & BODY_GATED_TOOLS)
         self.assertIn(relayd.PATCH_TOOL, BODY_GATED_TOOLS)
+
+
+class FakeWinBridge:
+    """Minimal `WIN-BRIDGE 1` TCP server for testing Windows-hosted IDE relay."""
+
+    def __init__(self, secret, entries, pair_token_value="win-tok-1"):
+        self.secret = secret
+        self.entries = entries
+        self.pair_token_value = pair_token_value
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.port = self.sock.getsockname()[1]
+        self._stop = False
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        while not self._stop:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                break
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn):
+        try:
+            line = b""
+            while b"\n" not in line and len(line) < 512:
+                chunk = conn.recv(1)
+                if not chunk:
+                    return
+                line += chunk
+            parts = line.decode("utf-8", "replace").strip().split(" ", 4)
+            if len(parts) < 4 or parts[0] != "WIN-BRIDGE" or parts[1] != "1":
+                return
+            cmd, sec = parts[2], parts[3]
+            if sec != self.secret:
+                return
+            if cmd == "instances":
+                conn.sendall(
+                    b"WIN-BRIDGE 1 instances "
+                    + json.dumps(self.entries).encode("utf-8")
+                    + b"\n"
+                )
+            elif cmd == "pair" and len(parts) == 5:
+                conn.sendall(b"WIN-BRIDGE 1 ok\n")
+                hello = b""
+                while b"\n" not in hello and len(hello) < 512:
+                    chunk = conn.recv(1)
+                    if not chunk:
+                        break
+                    hello += chunk
+                conn.sendall(
+                    json.dumps({"status": "allowed", "token": self.pair_token_value}).encode()
+                    + b"\n"
+                )
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def close(self):
+        self._stop = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2)
+
+
+class WslWinBridgeTest(unittest.TestCase):
+    """Tests for WSL path translation, path-gate hardening, and `WinBridge`."""
+
+    def test_wsl_to_linux_path(self):
+        self.assertEqual(
+            "/home/chrisng/git/proj",
+            relayd.wsl_to_linux_path("//wsl.localhost/Ubuntu/home/chrisng/git/proj", "Ubuntu"),
+        )
+        self.assertEqual(
+            "/home/chrisng/git/proj",
+            relayd.wsl_to_linux_path(r"\\wsl.localhost\ubuntu\home\chrisng\git\proj", "Ubuntu"),
+        )
+        self.assertEqual(
+            "/home/chrisng/git/proj",
+            relayd.wsl_to_linux_path(r"\\wsl$\Ubuntu\home\chrisng\git\proj", "Ubuntu"),
+        )
+        self.assertIsNone(
+            relayd.wsl_to_linux_path("//wsl.localhost/Debian/home/chrisng/git/proj", "Ubuntu")
+        )
+        self.assertIsNone(relayd.wsl_to_linux_path(r"C:\Users\ctn\proj", "Ubuntu"))
+
+    def test_linux_to_wsl_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = os.path.realpath(tmp)
+            ide_proj = "//wsl.localhost/Ubuntu" + proj
+            self.assertEqual(ide_proj, relayd.linux_to_wsl_path(proj, ide_proj, proj))
+            self.assertEqual(
+                ide_proj + "/sub/a.py",
+                relayd.linux_to_wsl_path(os.path.join(proj, "sub", "a.py"), ide_proj, proj),
+            )
+
+    def test_escapes_rejects_windows_paths_when_windows_ide(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(relayd.escapes(r"C:\Users\ctn\.ssh\id_ed25519", tmp, windows_ide=True))
+            self.assertTrue(
+                relayd.escapes(r"\\wsl.localhost\Other\etc\passwd", tmp, windows_ide=True)
+            )
+            self.assertFalse(relayd.escapes("sub/file.py", tmp, windows_ide=True))
+
+    def test_win_bridge_secret_permissions_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = pathlib.Path(tmp) / "relayd.toml"
+            sec = pathlib.Path(tmp) / "win-bridge.secret"
+            sec.write_text("a" * 64 + "\n")
+            sec.chmod(0o644)
+            cfg.write_text(
+                'win_bridge_addr = "127.0.0.1:27184"\n'
+                'win_bridge_secret_file = "%s"\n'
+                'wsl_distro = "Ubuntu"\n' % sec
+            )
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = relayd.main(["--config", str(cfg)])
+            self.assertEqual(relayd.EX_CONFIG, rc)
+
+    def test_win_bridge_discovery_pair_and_instances_preamble(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            proj = base / "proj"
+            proj.mkdir()
+            secrets_dir = base / "secrets"
+            secrets_dir.mkdir(mode=0o700)
+            proj_secret = "b" * 64
+            sec_file = secrets_dir / "proj.json"
+            sec_file.write_text(json.dumps({"project_path": str(proj), "secret": proj_secret}))
+            sec_file.chmod(0o600)
+
+            bridge_secret = "c" * 64
+            ide_proj = "//wsl.localhost/Ubuntu" + str(proj)
+            entries = [
+                {
+                    "name": "22712.json",
+                    "mtime": 100.0,
+                    "mtime_ns": 100,
+                    "info": {
+                        "schema_version": 3,
+                        "project_path": ide_proj,
+                        "port": 65003,
+                        "pair_socket": r"C:\Users\ctn\AppData\Local\Temp\pair.sock",
+                    },
+                },
+                {
+                    "name": "99999.json",
+                    "mtime": 100.0,
+                    "mtime_ns": 100,
+                    "info": {
+                        "schema_version": 3,
+                        "project_path": "//wsl.localhost/Debian/home/other",
+                        "port": 65004,
+                        "pair_socket": r"C:\Users\ctn\AppData\Local\Temp\other.sock",
+                    },
+                },
+            ]
+            bridge = FakeWinBridge(bridge_secret, entries, pair_token_value="win-tok-xyz")
+            self.addCleanup(bridge.close)
+            wb = relayd.WinBridge("127.0.0.1:%d" % bridge.port, bridge_secret, "Ubuntu")
+
+            digest = hashlib.md5(str(proj).encode()).hexdigest()
+            resolved = relayd.instance_for_digest(str(base / "missing"), digest, wb)
+            self.assertIsNotNone(resolved)
+            self.assertEqual(65003, resolved[0])
+            self.assertEqual(str(proj), resolved[1]["project_path"])
+            self.assertEqual(ide_proj, resolved[1]["_ide_project_path"])
+
+            # `pair` token exchange through the Windows bridge.
+            self.assertEqual("win-tok-xyz", relayd.win_bridge_pair_token(wb, "22712.json", 100))
+
+            # `pair` splice preamble over `handle`.
+            c1, c2 = socket.socketpair()
+            self.addCleanup(c1.close)
+            self.addCleanup(c2.close)
+            allow_state = relayd.AllowState(str(base / "none.toml"), None, False)
+            t = threading.Thread(
+                target=relayd.handle,
+                args=(c2, str(base / "missing"), str(secrets_dir), allow_state, wb),
+                daemon=True,
+            )
+            t.start()
+            c1.sendall(("JUNIE-RELAY 1 pair %s %s\n" % (digest, proj_secret)).encode())
+            c1.sendall(b'{"client":"cli"}\n')
+            reply = c1.recv(4096)
+            t.join(timeout=2)
+            self.assertIn(b"win-tok-xyz", reply)
+
+            # Protocol v5 `instances` preamble.
+            i1, i2 = socket.socketpair()
+            self.addCleanup(i1.close)
+            self.addCleanup(i2.close)
+            t2 = threading.Thread(
+                target=relayd.handle,
+                args=(i2, str(base / "missing"), str(secrets_dir), allow_state, wb),
+                daemon=True,
+            )
+            t2.start()
+            i1.sendall(("JUNIE-RELAY 1 instances %s\n" % proj_secret).encode())
+            inst_reply = b""
+            while True:
+                chunk = i1.recv(4096)
+                if not chunk:
+                    break
+                inst_reply += chunk
+            t2.join(timeout=2)
+            self.assertTrue(inst_reply.startswith(b"JUNIE-RELAY 1 instances "))
+            parsed = json.loads(inst_reply[len(b"JUNIE-RELAY 1 instances "):].decode())
+            self.assertEqual(1, len(parsed))
+            self.assertEqual(str(proj), parsed[0]["project_path"])
+            self.assertTrue(parsed[0]["has_pair_socket"])
+            self.assertNotIn("pair_socket", parsed[0])
+
+    def test_mcp_rewrites_linux_paths_for_windows_ide(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = os.path.realpath(tmp)
+            target = os.path.join(proj, "app.py")
+            pathlib.Path(target).write_text("print('hi')\n")
+            ide_proj = "//wsl.localhost/Ubuntu" + proj
+
+            client, srv_client = socket.socketpair()
+            srv_up, upstream = socket.socketpair()
+            self.addCleanup(client.close)
+            self.addCleanup(srv_client.close)
+            self.addCleanup(srv_up.close)
+            self.addCleanup(upstream.close)
+
+            t = threading.Thread(
+                target=relayd.splice_mcp,
+                args=(srv_client, srv_up, ("read_file",), proj),
+                kwargs={"ide_project_path": ide_proj},
+                daemon=True,
+            )
+            t.start()
+
+            req_body = json.dumps({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "read_file",
+                    "arguments": {"projectPath": proj, "file_path": target},
+                },
+            }).encode()
+            head = (
+                b"POST /stream HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                b"Content-Length: %d\r\n\r\n" % len(req_body)
+            )
+            client.sendall(head + req_body)
+            client.shutdown(socket.SHUT_WR)
+
+            forwarded_reader = Reader(upstream)
+            _fhead, fbody = forwarded_reader.read_message()
+            upstream.shutdown(socket.SHUT_WR)
+            t.join(timeout=2)
+
+            forwarded = json.loads(fbody.decode())
+            args = forwarded["params"]["arguments"]
+            self.assertEqual(ide_proj, args["projectPath"])
+            self.assertEqual(ide_proj + "/app.py", args["file_path"])
