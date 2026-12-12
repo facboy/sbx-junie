@@ -197,6 +197,117 @@ class AntigravityMcpRelaySyncTest(unittest.TestCase):
         self.assertNotIn("jetbrains-ide", servers)
 
 
+class StubV5RelayDaemon:
+    """Minimal protocol v5 TCP server answering `health`, `instances`, and `mcp-port`."""
+
+    def __init__(self, project_path, mcp_port):
+        self.project_path = project_path
+        self.mcp_port = mcp_port
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.port = self.sock.getsockname()[1]
+        self._stop = False
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        while not self._stop:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                break
+            try:
+                line = conn.makefile("r", encoding="utf-8", errors="replace").readline().strip()
+                parts = line.split()
+                if parts == ["JUNIE-RELAY", "1", "health"]:
+                    conn.sendall(b"JUNIE-RELAY 1 ok 5\n")
+                elif len(parts) == 4 and parts[:3] == ["JUNIE-RELAY", "1", "instances"]:
+                    entries = [{
+                        "project_path": self.project_path,
+                        "port": 65003,
+                        "has_pair_socket": True,
+                    }]
+                    conn.sendall(
+                        b"JUNIE-RELAY 1 instances "
+                        + json.dumps(entries).encode("utf-8")
+                        + b"\n"
+                    )
+                elif len(parts) >= 3 and parts[:3] == ["JUNIE-RELAY", "1", "mcp-port"]:
+                    conn.sendall(("JUNIE-RELAY 1 mcp-port %s\n" % self.mcp_port).encode())
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    def close(self):
+        self._stop = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2)
+
+
+class ProtocolV5RelaySyncTest(unittest.TestCase):
+    """`jb-ide-relay.sh` discovers instances from a v5 daemon without a local `host_dir`."""
+
+    def test_publishes_instance_without_host_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            project = base / "project"
+            project.mkdir()
+            instances_dir = base / "sandbox-instances"
+            junie_home = base / "junie-home"
+            pair_dir = base / "pair"
+            pair_dir.mkdir()
+            mcp_port = free_loopback_port()
+            daemon = StubV5RelayDaemon(str(project), str(mcp_port))
+            self.addCleanup(daemon.close)
+
+            def cleanup_records():
+                records = junie_home / "jb-ide-relay"
+                if not records.is_dir():
+                    return
+                for record in records.iterdir():
+                    parts = record.read_text().strip().split()
+                    if len(parts) == 2 and parts[1].isdigit():
+                        try:
+                            os.kill(int(parts[1]), signal.SIGTERM)
+                        except OSError:
+                            pass
+
+            self.addCleanup(cleanup_records)
+
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": str(base),
+                "JUNIE_HOME": str(junie_home),
+                "JB_IDE_INSTANCES_DIR": str(instances_dir),
+                "JB_IDE_HOST_DIR": str(base / "nonexistent-host-dir"),
+                "JB_IDE_HOST": "127.0.0.1",
+                "JB_IDE_RELAY_PORT": str(daemon.port),
+                "JB_IDE_RELAY_PORT_SPAN": "0",
+                "JB_IDE_PROJECT": str(project),
+                "JB_IDE_RELAY_SECRET": "a" * 64,
+                "JB_IDE_PAIR_DIR": str(pair_dir),
+                "JB_IDE_ENDPOINT": str(KIT_BIN / "jb-ide-relay-endpoint.py"),
+            }
+            done = subprocess.run(
+                ["sh", str(KIT_BIN / "jb-ide-relay.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(0, done.returncode, done.stderr)
+            published = list(instances_dir.glob("*.json"))
+            self.assertEqual(1, len(published))
+            info = json.loads(published[0].read_text())
+            self.assertEqual(str(project), info["project_path"])
+            self.assertIn("pair_socket", info)
+            self.assertNotIn("has_pair_socket", info)
+
+
 class SetupGeminiBindfsTest(unittest.TestCase):
     """`setup-agent-sbx.sh` exposes `~/.gemini` read-only when present."""
 

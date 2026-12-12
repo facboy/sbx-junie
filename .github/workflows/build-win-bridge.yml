@@ -1,0 +1,106 @@
+name: Build win-bridge
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'win-bridge/**'
+      - '.github/workflows/build-win-bridge.yml'
+  pull_request:
+    paths:
+      - 'win-bridge/**'
+      - '.github/workflows/build-win-bridge.yml'
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: Rebuild and republish even if Go version and commit are unchanged
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: build-win-bridge-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Decide whether to build
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          GO_VERSION=$(go env GOVERSION)
+          should_build=true
+
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            BODY=$(gh release view win-bridge-latest --json body -q .body 2>/dev/null || true)
+            if printf '%s\n' "${BODY}" | grep -qF "Go version: \`${GO_VERSION}\`" && \
+               printf '%s\n' "${BODY}" | grep -qF "Commit: \`${GITHUB_SHA}\`"; then
+              should_build=false
+              {
+                echo "### win-bridge check"
+                echo "- **Should build:** \`false\` (Go \`${GO_VERSION}\` and commit \`${GITHUB_SHA}\` unchanged)"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
+          echo "go_version=${GO_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "should_build=${should_build}" >> "$GITHUB_OUTPUT"
+
+      - name: Test and build
+        if: steps.decide.outputs.should_build == 'true'
+        run: |
+          set -euo pipefail
+          ./win-bridge/build.sh
+          (cd win-bridge && sha256sum jb-ide-win-bridge.exe > SHA256SUMS)
+
+      - name: Publish rolling release
+        if: steps.decide.outputs.should_build == 'true' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GO_VERSION: ${{ steps.decide.outputs.go_version }}
+        run: |
+          set -euo pipefail
+          SUMS=$(cat win-bridge/SHA256SUMS)
+          NOTES=$(cat <<EOF
+          Rolling Windows bridge binary for WSL2 Native Mode.
+
+          - Go version: \`${GO_VERSION}\`
+          - Commit: \`${GITHUB_SHA}\`
+
+          \`\`\`
+          ${SUMS}
+          \`\`\`
+          EOF
+          )
+
+          if gh release view win-bridge-latest >/dev/null 2>&1; then
+            gh release upload win-bridge-latest win-bridge/jb-ide-win-bridge.exe win-bridge/SHA256SUMS --clobber
+            gh release edit win-bridge-latest --target "${GITHUB_SHA}" --title "jb-ide-win-bridge (latest)" --notes "${NOTES}"
+          else
+            gh release create win-bridge-latest win-bridge/jb-ide-win-bridge.exe win-bridge/SHA256SUMS --target "${GITHUB_SHA}" --title "jb-ide-win-bridge (latest)" --notes "${NOTES}"
+          fi
+
+          {
+            echo "### Published win-bridge"
+            echo "- **Release:** \`win-bridge-latest\`"
+            echo "- **Go version:** \`${GO_VERSION}\`"
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

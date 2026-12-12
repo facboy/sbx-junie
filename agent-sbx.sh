@@ -632,10 +632,10 @@ if [[ "${AGENT}" == "junie" ]]; then
 	MOUNTS=(
 		.
 		"${JUNIE_HOME}"
-		"${HOME}/.junie/instances:ro"
 		"${JUNIE_SHARE}:ro"
 		"${HOME}/.local/bin:ro"
 	)
+	add_mount "${HOME}/.junie/instances" ":ro"
 	add_junie_ro_mounts
 	for session in "${DOT_JUNIE_RO}"/sessions/session-*; do
 		[[ -e "${session}" ]] || continue
@@ -650,8 +650,8 @@ else
 	MOUNTS=(
 		.
 		"${GEMINI_HOME}"
-		"${HOME}/.junie/instances:ro"
 	)
+	add_mount "${HOME}/.junie/instances" ":ro"
 	if [[ -n "$(ls -A "${DOT_JUNIE_RO}" 2> /dev/null)" ]]; then
 		add_junie_ro_mounts
 	fi

@@ -144,7 +144,7 @@ PREAMBLE_PREFIX = b"JUNIE-RELAY 1 "
 # below 3 splices whatever project a caller names instead of checking a secret.
 # 4 adds the `pair` preamble; a daemon below it closes that one silently, which
 # the CLI reads as an IDE that will not pair.
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 HEALTH_PAYLOAD = b"health"
 HEALTH_REPLY = ("JUNIE-RELAY 1 ok %d\n" % PROTOCOL_VERSION).encode()
 MCP_CREDENTIALS_METHOD = "JunieMcpService.getBuiltInMcpServerCredentials"
@@ -153,6 +153,10 @@ MCP_PREFIX = b"mcp "
 # The IDE plugin's pair socket, which the CLI dials for its session token. Its
 # own path is on the host, so the sandbox binds one and this splices it.
 PAIR_PREFIX = b"pair "
+INSTANCES_PREFIX = b"instances "
+INSTANCES_REPLY_PREFIX = b"JUNIE-RELAY 1 instances "
+WIN_BRIDGE_TIMEOUT = 2
+WIN_BRIDGE_MAX_LINE = 4 << 20
 MCP_PORT_REPLY = b"JUNIE-RELAY 1 mcp-port %d\n"
 MCP_PORT_NONE = b"JUNIE-RELAY 1 mcp-port none\n"
 # The IDE behind the digest is gone, distinct from `none`: the plugin was asked
@@ -364,6 +368,193 @@ def default_secrets_dir():
     return os.path.join(default_config_root(), SECRETS_DIRNAME)
 
 
+def read_win_bridge_settings(path):
+    """Read `win_bridge_addr`, `win_bridge_secret_file`, and `wsl_distro` from TOML."""
+    try:
+        with open(path, "rb") as handle:
+            document = tomllib.load(handle)
+    except FileNotFoundError:
+        return "", "", ""
+    out = []
+    for key in ("win_bridge_addr", "win_bridge_secret_file", "wsl_distro"):
+        value = document.get(key, "")
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise ValueError("%s must be a string" % key)
+        out.append(value.strip())
+    return tuple(out)
+
+
+def parse_host_port(addr, default_port=27184):
+    """Split `host:port` (or bare `host`) into `(host, port)`."""
+    text = addr.strip()
+    if text.startswith("["):
+        host, sep, rest = text[1:].partition("]")
+        if not sep:
+            raise ValueError("invalid address %r" % addr)
+        if rest.startswith(":"):
+            port = int(rest[1:])
+        elif not rest:
+            port = default_port
+        else:
+            raise ValueError("invalid address %r" % addr)
+    elif ":" in text:
+        host, _, port_str = text.rpartition(":")
+        port = int(port_str)
+    else:
+        host, port = text, default_port
+    if not host or not 1 <= port <= 65535:
+        raise ValueError("invalid address %r" % addr)
+    return host, port
+
+
+class WinBridge:
+    """Client for the optional Windows-side bridge (`jb-ide-win-bridge.exe`)."""
+
+    def __init__(self, addr, secret, distro):
+        self.host, self.port = parse_host_port(addr)
+        self.secret = secret
+        self.distro = distro
+
+    def _dial(self, timeout):
+        return socket.create_connection((self.host, self.port), timeout=timeout)
+
+    def fetch_instances(self):
+        """Return `[(name, mtime, mtime_ns, info), ...]` from the Windows bridge."""
+        try:
+            conn = self._dial(WIN_BRIDGE_TIMEOUT)
+        except OSError:
+            return []
+        try:
+            conn.settimeout(WIN_BRIDGE_TIMEOUT)
+            conn.sendall(("WIN-BRIDGE 1 instances %s\n" % self.secret).encode("ascii"))
+            buf = bytearray()
+            while len(buf) < WIN_BRIDGE_MAX_LINE:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if b"\n" in chunk:
+                    break
+        except OSError:
+            return []
+        finally:
+            conn.close()
+        line = bytes(buf).split(b"\n", 1)[0].rstrip(b"\r")
+        prefix = b"WIN-BRIDGE 1 instances "
+        if not line.startswith(prefix):
+            return []
+        try:
+            entries = json.loads(line[len(prefix):].decode("utf-8"))
+        except Exception:
+            return []
+        if not isinstance(entries, list):
+            return []
+        result = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name")
+            info = entry.get("info")
+            mtime = entry.get("mtime", 0.0)
+            mtime_ns = entry.get("mtime_ns", 0)
+            if isinstance(name, str) and isinstance(info, dict):
+                try:
+                    result.append((name, float(mtime), int(mtime_ns), info))
+                except (TypeError, ValueError):
+                    continue
+        return result
+
+    def open_pair(self, filename):
+        """Open a spliced connection to the Windows instance's `pair_socket`."""
+        try:
+            conn = self._dial(PAIR_TIMEOUT)
+        except OSError:
+            return None
+        try:
+            conn.settimeout(PAIR_TIMEOUT)
+            conn.sendall(("WIN-BRIDGE 1 pair %s %s\n" % (self.secret, filename)).encode("utf-8"))
+            line = b""
+            while len(line) < MAX_PREAMBLE:
+                chunk = conn.recv(1)
+                if not chunk:
+                    conn.close()
+                    return None
+                if chunk == b"\n":
+                    break
+                line += chunk
+            else:
+                conn.close()
+                return None
+            if line.rstrip(b"\r") != b"WIN-BRIDGE 1 ok":
+                conn.close()
+                return None
+            conn.settimeout(None)
+            return conn
+        except OSError:
+            conn.close()
+            return None
+
+
+def resolve_win_bridge(config_path, addr_arg="", secret_file_arg="", distro_arg=""):
+    """Build a `WinBridge` from flags/env/`relayd.toml`, or None when unconfigured."""
+    cfg_addr, cfg_secret_file, cfg_distro = read_win_bridge_settings(config_path)
+    addr = (addr_arg or os.environ.get("JB_IDE_WIN_BRIDGE_ADDR", "") or cfg_addr).strip()
+    if not addr:
+        return None
+    distro = (distro_arg or os.environ.get("WSL_DISTRO_NAME", "") or cfg_distro).strip()
+    if not distro:
+        raise ValueError("win_bridge_addr is set, but wsl_distro / WSL_DISTRO_NAME is empty")
+    secret_file = (
+        secret_file_arg
+        or os.environ.get("JB_IDE_WIN_BRIDGE_SECRET_FILE", "")
+        or cfg_secret_file
+        or os.path.join(default_config_root(), "win-bridge.secret")
+    ).strip()
+    mode = exposed(secret_file)
+    if mode is None:
+        raise ValueError("win_bridge_secret_file %s cannot be read" % secret_file)
+    if mode:
+        raise ValueError("win_bridge_secret_file %s is reachable beyond its owner; chmod 600 it" % secret_file)
+    with open(secret_file, encoding="utf-8") as handle:
+        secret = handle.read().strip().lower()
+    if not is_secret(secret.encode("ascii", "replace")):
+        raise ValueError("win_bridge_secret_file %s must hold a %d-char hex secret" % (secret_file, SECRET_HEX_LEN))
+    return WinBridge(addr, secret, distro)
+
+
+def wsl_to_linux_path(path, distro):
+    """Map a Windows UNC path for `distro` (`//wsl.localhost/<distro>/...`) to `/...`."""
+    if not isinstance(path, str) or not distro:
+        return None
+    norm = path.replace("\\", "/")
+    lower = norm.lower()
+    for prefix in ("//wsl.localhost/", "//wsl$/"):
+        if lower.startswith(prefix):
+            rest = norm[len(prefix):]
+            head, sep, tail = rest.partition("/")
+            if head.lower() != distro.lower():
+                return None
+            if not sep or not tail:
+                return "/"
+            return "/" + tail.lstrip("/")
+    return None
+
+
+def linux_to_wsl_path(path, ide_project_path, linux_project_path):
+    """Map a validated Linux path under `linux_project_path` to `ide_project_path`."""
+    root_real = os.path.realpath(linux_project_path)
+    target_real = os.path.realpath(path)
+    base = ide_project_path.replace("\\", "/").rstrip("/")
+    if target_real == root_real:
+        return base
+    prefix = root_real.rstrip("/") + "/"
+    if target_real.startswith(prefix):
+        return base + "/" + target_real[len(prefix):]
+    return path
+
+
 def read_allow_config(path):
     """The (`allow_tools`, `allow_rpc`) lists a TOML file names, or None each.
 
@@ -530,7 +721,57 @@ def is_digest(payload):
     return len(text) == 32 and all(c in "0123456789abcdef" for c in text)
 
 
-def instance_for_digest(instances_dir, digest):
+def all_instances(instances_dir, win_bridge=None):
+    """All valid instance entries from `instances_dir` and `win_bridge`.
+
+    Returns `(mtime, mtime_ns, port, info)` tuples with `project_path`
+    normalized to Linux. Windows-sourced entries include `_win_bridge_name`,
+    `_win_bridge_mtime_ns`, and `_ide_project_path`.
+    """
+    entries = []
+    if instances_dir:
+        try:
+            names = sorted(os.listdir(instances_dir))
+        except OSError:
+            names = []
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(instances_dir, name)
+            try:
+                with open(path) as handle:
+                    info = json.load(handle)
+                if not isinstance(info, dict) or not isinstance(info.get("project_path"), str):
+                    continue
+                port = int(info["port"])
+                if not 1 <= port <= 65535:
+                    continue
+                st = os.stat(path)
+                entries.append((st.st_mtime, st.st_mtime_ns, port, info))
+            except Exception:
+                continue
+    if win_bridge is not None:
+        for name, mtime, mtime_ns, raw_info in win_bridge.fetch_instances():
+            try:
+                raw_path = raw_info.get("project_path")
+                linux_path = wsl_to_linux_path(raw_path, win_bridge.distro)
+                if linux_path is None:
+                    continue
+                port = int(raw_info["port"])
+                if not 1 <= port <= 65535:
+                    continue
+                info = dict(raw_info)
+                info["project_path"] = linux_path
+                info["_win_bridge_name"] = name
+                info["_win_bridge_mtime_ns"] = mtime_ns
+                info["_ide_project_path"] = raw_path
+                entries.append((mtime, mtime_ns, port, info))
+            except Exception:
+                continue
+    return entries
+
+
+def instance_for_digest(instances_dir, digest, win_bridge=None):
     """The newest instance file naming `digest`, as (rpc port, its contents).
 
     The digest is `md5(project_path)`, which is also how the plugin names its
@@ -539,48 +780,33 @@ def instance_for_digest(instances_dir, digest):
     than one file names the project -- an IDE that crashed can leave its old one
     behind -- the newest wins, since that is the one a running IDE wrote last.
     """
-    try:
-        names = sorted(os.listdir(instances_dir))
-    except OSError:
-        return None
     found = []
-    for name in names:
-        if not name.endswith(".json"):
+    for mtime, _mtime_ns, port, info in all_instances(instances_dir, win_bridge):
+        if hashlib.md5(info["project_path"].encode()).hexdigest() != digest:
             continue
-        path = os.path.join(instances_dir, name)
-        try:
-            with open(path) as handle:
-                info = json.load(handle)
-            if hashlib.md5(info["project_path"].encode()).hexdigest() != digest:
-                continue
-            port = int(info["port"])
-            if not 1 <= port <= 65535:
-                continue
-            found.append((os.stat(path).st_mtime, port, info))
-        except Exception:
-            continue
+        found.append((mtime, port, info))
     if not found:
         return None
     _, port, info = max(found, key=lambda entry: (entry[0], entry[1]))
     return port, info
 
 
-def port_for_digest(instances_dir, digest):
+def port_for_digest(instances_dir, digest, win_bridge=None):
     """The RPC port the instance file naming `digest` currently advertises."""
-    resolved = instance_for_digest(instances_dir, digest)
+    resolved = instance_for_digest(instances_dir, digest, win_bridge)
     return None if resolved is None else resolved[0]
 
 
-def project_for_digest(instances_dir, digest):
+def project_for_digest(instances_dir, digest, win_bridge=None):
     """The project path the instance file naming `digest` holds, or None."""
-    resolved = instance_for_digest(instances_dir, digest)
+    resolved = instance_for_digest(instances_dir, digest, win_bridge)
     if resolved is None:
         return None
     project = resolved[1].get("project_path")
     return project if isinstance(project, str) else None
 
 
-def pair_socket_for_digest(instances_dir, digest):
+def pair_socket_for_digest(instances_dir, digest, win_bridge=None):
     """The pair socket the instance file naming `digest` publishes, or None.
 
     Schema 3 replaced the per-file `rpc_token` with this socket: the CLI connects
@@ -589,7 +815,7 @@ def pair_socket_for_digest(instances_dir, digest):
     schema 3 writes no `pair_socket` and still publishes a token, which is why
     None here is a working configuration rather than a fault.
     """
-    resolved = instance_for_digest(instances_dir, digest)
+    resolved = instance_for_digest(instances_dir, digest, win_bridge)
     if resolved is None:
         return None
     path = resolved[1].get("pair_socket")
@@ -709,7 +935,13 @@ def read_secrets(secrets_dir):
     return records
 
 
-def authorized(secrets_dir, instances_dir, digest, secret):
+def authorized_roots(secrets_dir, secret):
+    """Return project roots authorized by `secret`."""
+    return [project for project, known in read_secrets(secrets_dir)
+            if hmac.compare_digest(known.encode("ascii"), secret)]
+
+
+def authorized(secrets_dir, instances_dir, digest, secret, win_bridge=None):
     """Whether `secret` may reach the IDE `digest` names.
 
     A secret authorises one project and everything below it, which is the
@@ -721,11 +953,10 @@ def authorized(secrets_dir, instances_dir, digest, secret):
     Compared with `hmac.compare_digest`, so that a wrong secret cannot be
     recovered from how long this takes.
     """
-    roots = [project for project, known in read_secrets(secrets_dir)
-             if hmac.compare_digest(known.encode("ascii"), secret)]
+    roots = authorized_roots(secrets_dir, secret)
     if not roots:
         return False
-    project = project_for_digest(instances_dir, digest)
+    project = project_for_digest(instances_dir, digest, win_bridge)
     if project is None:
         return True
     resolved = os.path.realpath(project)
@@ -753,6 +984,26 @@ def split_digest_secret(payload):
     return digest.decode("ascii"), secret
 
 
+def _exchange_pair_hello(conn):
+    hello = json.dumps({"client": PAIR_CLIENT,
+                        "client_version": PAIR_CLIENT_VERSION})
+    conn.settimeout(PAIR_TIMEOUT)
+    conn.sendall((hello + "\n").encode())
+    conn.settimeout(PAIR_TIMEOUT)
+    line = b""
+    while b"\n" not in line and len(line) < MAX_PREAMBLE:
+        chunk = conn.recv(1)
+        if not chunk:
+            break
+        line += chunk
+    reply = json.loads(line.decode("utf-8", "replace"))
+    if reply.get("status") == "allowed":
+        value = reply.get("token")
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def pair_token(path):
     """A session token the plugin at `path` issues, or None.
 
@@ -773,29 +1024,15 @@ def pair_token(path):
         cached = PAIR_TOKENS.get(key)
     if cached:
         return cached
-    hello = json.dumps({"client": PAIR_CLIENT,
-                        "client_version": PAIR_CLIENT_VERSION})
     token = None
     try:
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             conn.settimeout(PAIR_TIMEOUT)
             conn.connect(path)
-            conn.sendall((hello + "\n").encode())
-            conn.settimeout(PAIR_TIMEOUT)
-            line = b""
-            while b"\n" not in line and len(line) < MAX_PREAMBLE:
-                chunk = conn.recv(1)
-                if not chunk:
-                    break
-                line += chunk
+            token = _exchange_pair_hello(conn)
         finally:
             conn.close()
-        reply = json.loads(line.decode("utf-8", "replace"))
-        if reply.get("status") == "allowed":
-            value = reply.get("token")
-            if isinstance(value, str) and value:
-                token = value
     except Exception:
         return None
     if token is not None:
@@ -804,13 +1041,35 @@ def pair_token(path):
     return token
 
 
-def mcp_credentials_for_digest(instances_dir, digest):
+def win_bridge_pair_token(win_bridge, filename, mtime_ns):
+    """A session token obtained from a Windows IDE's `pair_socket` via `win_bridge`."""
+    key = ("win-bridge", filename, mtime_ns)
+    with PAIR_TOKENS_LOCK:
+        cached = PAIR_TOKENS.get(key)
+    if cached:
+        return cached
+    conn = win_bridge.open_pair(filename)
+    if conn is None:
+        return None
+    try:
+        token = _exchange_pair_hello(conn)
+    except Exception:
+        return None
+    finally:
+        conn.close()
+    if token is not None:
+        with PAIR_TOKENS_LOCK:
+            PAIR_TOKENS[key] = token
+    return token
+
+
+def mcp_credentials_for_digest(instances_dir, digest, win_bridge=None):
     """Resolve the MCP port and auth header for the IDE named by `digest`.
 
     Returns (outcome, port, auth), where `auth` is `(token_name, token_value)`
     when the plugin provides both, or None otherwise.
     """
-    resolved = instance_for_digest(instances_dir, digest)
+    resolved = instance_for_digest(instances_dir, digest, win_bridge)
     if resolved is None:
         return "gone", None, None
     rpc_port, info = resolved
@@ -818,8 +1077,13 @@ def mcp_credentials_for_digest(instances_dir, digest):
     if not isinstance(token, str) or not token:
         # Schema 3 replaced the file's token with the pair socket, which issues
         # one to whoever asks. Without either, the call below cannot authenticate.
-        pair = info.get("pair_socket")
-        token = pair_token(pair) if isinstance(pair, str) and pair else None
+        bridge_name = info.get("_win_bridge_name")
+        if bridge_name and win_bridge is not None:
+            token = win_bridge_pair_token(
+                win_bridge, bridge_name, info.get("_win_bridge_mtime_ns", 0))
+        else:
+            pair = info.get("pair_socket")
+            token = pair_token(pair) if isinstance(pair, str) and pair else None
     if not token:
         return "unknown", None, None
     body = json.dumps({
@@ -870,7 +1134,7 @@ def mcp_credentials_for_digest(instances_dir, digest):
     return "port", port, auth
 
 
-def mcp_port_for_digest(instances_dir, digest):
+def mcp_port_for_digest(instances_dir, digest, win_bridge=None):
     """Resolve the loopback port the IDE named by `digest` serves its MCP on.
 
     Returns (outcome, port), where the outcome is one of:
@@ -891,7 +1155,7 @@ def mcp_port_for_digest(instances_dir, digest):
     registers the server as `ijembedded`. The IDE picks the port, and picks a
     new one when it restarts, so it is resolved per request rather than cached.
     """
-    outcome, port, _auth = mcp_credentials_for_digest(instances_dir, digest)
+    outcome, port, _auth = mcp_credentials_for_digest(instances_dir, digest, win_bridge)
     return outcome, port
 
 
@@ -1196,7 +1460,7 @@ def refused_tool(params, allow):
     return words[0] if words else DISPATCHER_TOOL
 
 
-def escapes(path, root):
+def escapes(path, root, windows_ide=False):
     """Whether `path`, resolved on this host, leaves `root`.
 
     Resolved with `realpath`, because that is how the IDE resolves it. The project
@@ -1209,6 +1473,8 @@ def escapes(path, root):
     inside the project passes while one created through a symlinked directory
     does not.
     """
+    if windows_ide and ("\\" in path or (len(path) >= 2 and path[0].isalpha() and path[1] == ":")):
+        return True
     resolved_root = os.path.realpath(root)
     target = path if os.path.isabs(path) else os.path.join(resolved_root, path)
     resolved = os.path.realpath(target)
@@ -1230,7 +1496,7 @@ def path_arguments(arguments, name):
     return [value]
 
 
-def refused_path(params, tool, root):
+def refused_path(params, tool, root, windows_ide=False):
     """The refusal a call carries for the path it names, or None to forward it.
 
     `params` is a `tools/call`'s parameters and `root` the project the digest
@@ -1257,7 +1523,7 @@ def refused_path(params, tool, root):
     if tool == DISPATCHER_TOOL:
         # The dispatcher's own `projectPath` is checked too, since it is the one
         # its arguments would be read against.
-        refusal = refused_project(arguments, root)
+        refusal = refused_project(arguments, root, windows_ide=windows_ide)
         if refusal is not None:
             return refusal
         target, parsed = dispatcher_call(arguments.get("command"))
@@ -1266,10 +1532,11 @@ def refused_path(params, tool, root):
         if target == PATCH_TOOL:
             # The dispatcher reaches `apply_patch` too, and its target lives in a
             # body rather than in a parameter.
-            return refused_patch({"name": target, "arguments": parsed}, target, root)
+            return refused_patch({"name": target, "arguments": parsed}, target, root,
+                                 windows_ide=windows_ide)
         names = TOOL_PATH_ARGS.get(target)
         arguments = parsed
-    refusal = refused_project(arguments, root)
+    refusal = refused_project(arguments, root, windows_ide=windows_ide)
     if refusal is not None:
         return refusal
     if names is None:
@@ -1280,12 +1547,13 @@ def refused_path(params, tool, root):
             if not isinstance(value, str):
                 return (-32602, "Argument '%s' is not a path this relay can resolve"
                         % name)
-            if escapes(value, root if os.path.isabs(value) else project):
+            if escapes(value, root if os.path.isabs(value) else project,
+                       windows_ide=windows_ide):
                 return (-32602, "Argument '%s' resolves outside the project" % name)
     return None
 
 
-def refused_project(arguments, root):
+def refused_project(arguments, root, windows_ide=False):
     """The refusal a call naming a project outside `root` carries, or None.
 
     The IDE's built-in MCP server is one process for every project that IDE has
@@ -1298,7 +1566,7 @@ def refused_project(arguments, root):
         if not isinstance(value, str):
             return (-32602, "Argument '%s' is not a path this relay can resolve"
                     % PROJECT_PARAM)
-        if escapes(value, root):
+        if escapes(value, root, windows_ide=windows_ide):
             return (-32602, "Argument '%s' resolves outside the project"
                     % PROJECT_PARAM)
     return None
@@ -1497,14 +1765,14 @@ def patch_bodies(arguments):
     return bodies
 
 
-def refused_patch(params, tool, root):
+def refused_patch(params, tool, root, windows_ide=False):
     """The refusal a patch call carries for a target outside `root`, or None."""
     if tool != PATCH_TOOL or not isinstance(params, dict) or root is None:
         return None
     arguments = params.get("arguments")
     if not isinstance(arguments, dict):
         return None
-    refusal = refused_project(arguments, root)
+    refusal = refused_project(arguments, root, windows_ide=windows_ide)
     if refusal is not None:
         return refusal
     bodies = patch_bodies(arguments)
@@ -1518,7 +1786,8 @@ def refused_patch(params, tool, root):
         # One escaping target refuses the whole call, as one withheld member refuses a
         # batch: a patch has no way to drop a file and keep the rest.
         for path in paths:
-            if escapes(path, root if os.path.isabs(path) else project):
+            if escapes(path, root if os.path.isabs(path) else project,
+                       windows_ide=windows_ide):
                 return (-32602, "Patch target '%s' resolves outside the project" % path)
     return None
 
@@ -1719,7 +1988,7 @@ def splice_to(conn, port, digest):
     splice(conn, upstream)
 
 
-def reply_mcp_port(conn, instances_dir, digest):
+def reply_mcp_port(conn, instances_dir, digest, win_bridge=None):
     """Answer with the IDE's built-in MCP port, for a caller to bind.
 
     One line, like the health reply, so the sandbox side can tell a resolved
@@ -1727,7 +1996,7 @@ def reply_mcp_port(conn, instances_dir, digest):
     apart from `unknown` because the caller drops a mirror on the first two and
     keeps it on the last -- see `mcp_port_for_digest`.
     """
-    outcome, port = mcp_port_for_digest(instances_dir, digest)
+    outcome, port = mcp_port_for_digest(instances_dir, digest, win_bridge)
     if outcome == "port":
         reply = MCP_PORT_REPLY % port
     elif outcome == "none":
@@ -1842,7 +2111,54 @@ def refused_head(session_id, body, status=b"200 OK"):
     return head + b"Content-Length: %d\r\n\r\n" % len(body) + body
 
 
-def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None):
+def rewrite_mcp_paths(message, root, ide_project_path):
+    """Rewrite validated Linux project paths in `tools/call` to `ide_project_path`."""
+    if not root or not ide_project_path or ide_project_path == root:
+        return False
+    members = message if isinstance(message, list) else [message]
+    changed = False
+    for member in members:
+        if not isinstance(member, dict) or member.get("method") != "tools/call":
+            continue
+        params = member.get("params")
+        if not isinstance(params, dict):
+            continue
+        tool = params.get("name")
+        arguments = params.get("arguments")
+        if not isinstance(tool, str) or not isinstance(arguments, dict):
+            continue
+        proj = arguments.get(PROJECT_PARAM)
+        if isinstance(proj, str):
+            mapped = linux_to_wsl_path(proj, ide_project_path, root)
+            if mapped != proj:
+                arguments[PROJECT_PARAM] = mapped
+                changed = True
+        for arg_name in TOOL_PATH_ARGS.get(tool, ()):
+            value = arguments.get(arg_name)
+            if isinstance(value, str) and os.path.isabs(value):
+                mapped = linux_to_wsl_path(value, ide_project_path, root)
+                if mapped != value:
+                    arguments[arg_name] = mapped
+                    changed = True
+            elif isinstance(value, list):
+                updated = []
+                list_changed = False
+                for item in value:
+                    if isinstance(item, str) and os.path.isabs(item):
+                        mapped = linux_to_wsl_path(item, ide_project_path, root)
+                        if mapped != item:
+                            list_changed = True
+                        updated.append(mapped)
+                    else:
+                        updated.append(item)
+                if list_changed:
+                    arguments[arg_name] = updated
+                    changed = True
+    return changed
+
+
+def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None,
+               ide_project_path=None):
     """Splice the MCP exchange with everything outside `allow` removed.
 
     A byte splice cannot do this: the tool to remove is named inside a JSON
@@ -1956,9 +2272,10 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None):
         if not isinstance(params, dict) or not isinstance(params.get("name"), str):
             return None
         name = params["name"]
-        refusal = refused_path(params, name, root)
+        windows_ide = bool(ide_project_path and root and ide_project_path != root)
+        refusal = refused_path(params, name, root, windows_ide=windows_ide)
         if refusal is None:
-            refusal = refused_patch(params, name, root)
+            refusal = refused_patch(params, name, root, windows_ide=windows_ide)
         if refusal is None:
             return None
         return refusal_body(message.get("id"),
@@ -2076,9 +2393,16 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None):
                 # is asked for one it can read.
                 filtered = allow is not None or methods is not None
                 forwarded_head = head if not filtered else strip_accept_encoding(head)
+                forwarded_body = body
+                if (body and methods is None and ide_project_path and root
+                        and ide_project_path != root and not unreadable):
+                    msg = read_message(head, body)
+                    if msg is not None and rewrite_mcp_paths(msg, root, ide_project_path):
+                        forwarded_body = json.dumps(msg).encode()
+                        forwarded_head = rebuild_head(forwarded_head, len(forwarded_body))
                 forwarded_head = inject_header(forwarded_head, auth)
                 try:
-                    upstream.sendall(forwarded_head + body)
+                    upstream.sendall(forwarded_head + forwarded_body)
                 except OSError:
                     # The IDE is gone, so nothing will answer this or anything
                     # already in flight: the whole session ends here.
@@ -2222,18 +2546,20 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None):
     upstream.close()
 
 
-def relay_mcp(conn, instances_dir, digest, allow_state):
-    outcome, port, auth = mcp_credentials_for_digest(instances_dir, digest)
+def relay_mcp(conn, instances_dir, digest, allow_state, win_bridge=None):
+    outcome, port, auth = mcp_credentials_for_digest(instances_dir, digest, win_bridge)
     if outcome != "port":
         conn.close()
         sys.stderr.write("jb-ide-relayd: no built-in MCP server for digest %s (%s)\n"
                          % (digest, outcome))
         return
-    root = project_for_digest(instances_dir, digest)
-    if root is None:
+    resolved = instance_for_digest(instances_dir, digest, win_bridge)
+    if resolved is None or not isinstance(resolved[1].get("project_path"), str):
         conn.close()
         sys.stderr.write("jb-ide-relayd: no project path for digest %s\n" % digest)
         return
+    root = resolved[1]["project_path"]
+    ide_project_path = resolved[1].get("_ide_project_path")
     try:
         upstream = socket.create_connection(("127.0.0.1", port), timeout=5)
     except OSError as err:
@@ -2245,10 +2571,11 @@ def relay_mcp(conn, instances_dir, digest, allow_state):
     # The project the digest resolves to is the root a call's paths are held to.
     # It is the sandbox's own project, resolved here rather than in the IDE, and a
     # call naming another project that IDE has open is refused against it.
-    splice_mcp(conn, upstream, allow_state.patterns, root, auth=auth)
+    splice_mcp(conn, upstream, allow_state.patterns, root, auth=auth,
+               ide_project_path=ide_project_path)
 
 
-def relay_rpc(conn, instances_dir, digest, allow_state):
+def relay_rpc(conn, instances_dir, digest, allow_state, win_bridge=None):
     """Splice the IDE's RPC channel with every method outside the list refused.
 
     The channel is JSON-RPC over HTTP, like the MCP one, so it is framed the same
@@ -2257,7 +2584,7 @@ def relay_rpc(conn, instances_dir, digest, allow_state):
     `JunieEditService.applyPatch`, which is a project write that bypasses the
     tool allowlist and the path gate alike.
     """
-    port = port_for_digest(instances_dir, digest)
+    port = port_for_digest(instances_dir, digest, win_bridge)
     if port is None:
         conn.close()
         sys.stderr.write("jb-ide-relayd: no running IDE for digest %s\n" % digest)
@@ -2275,10 +2602,10 @@ def relay_rpc(conn, instances_dir, digest, allow_state):
     upstream.settimeout(IDLE_TIMEOUT)
     conn.settimeout(IDLE_TIMEOUT)
     splice_mcp(conn, upstream, None,
-               project_for_digest(instances_dir, digest), methods)
+               project_for_digest(instances_dir, digest, win_bridge), methods)
 
 
-def relay_pair(conn, instances_dir, digest):
+def relay_pair(conn, instances_dir, digest, win_bridge=None):
     """Splice a connection to the IDE plugin's pair socket behind `digest`.
 
     The CLI dials the socket path its instance file names, which is the plugin's
@@ -2286,29 +2613,83 @@ def relay_pair(conn, instances_dir, digest):
     binds a path of its own and this reaches the real one. Resolved per
     connection, since the plugin names a new path each time the IDE starts.
     """
-    path = pair_socket_for_digest(instances_dir, digest)
-    if path is None:
+    resolved = instance_for_digest(instances_dir, digest, win_bridge)
+    if resolved is None:
         conn.close()
         sys.stderr.write("jb-ide-relayd: no pair socket for digest %s\n" % digest)
         return
-    try:
-        upstream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    info = resolved[1]
+    bridge_name = info.get("_win_bridge_name")
+    if bridge_name and win_bridge is not None:
+        upstream = win_bridge.open_pair(bridge_name)
+        if upstream is None:
+            conn.close()
+            sys.stderr.write("jb-ide-relayd: %s names a Windows pair socket nothing listens on\n"
+                             % digest)
+            return
+    else:
+        path = info.get("pair_socket")
+        if not isinstance(path, str) or not path:
+            conn.close()
+            sys.stderr.write("jb-ide-relayd: no pair socket for digest %s\n" % digest)
+            return
         try:
-            upstream.connect(path)
+            upstream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                upstream.connect(path)
+            except OSError:
+                upstream.close()
+                raise
         except OSError:
-            upstream.close()
-            raise
-    except OSError:
-        conn.close()
-        sys.stderr.write("jb-ide-relayd: %s names a pair socket nothing listens on: %s\n"
-                         % (digest, path))
-        return
+            conn.close()
+            sys.stderr.write("jb-ide-relayd: %s names a pair socket nothing listens on: %s\n"
+                             % (digest, path))
+            return
     upstream.settimeout(None)
     conn.settimeout(None)
     splice(conn, upstream)
 
 
-def authenticate(conn, secrets_dir, instances_dir, payload):
+def reply_instances(conn, instances_dir, secrets_dir, secret_payload, win_bridge=None):
+    """Answer `JUNIE-RELAY 1 instances <secret>` with authorized, Linux-normalized instances."""
+    if not is_secret(secret_payload):
+        conn.close()
+        sys.stderr.write("jb-ide-relayd: rejected an instances preamble without a valid secret\n")
+        return
+    roots = authorized_roots(secrets_dir, secret_payload)
+    if not roots:
+        conn.close()
+        sys.stderr.write("jb-ide-relayd: refused instances: no provisioned secret matches\n")
+        return
+    resolved_roots = [os.path.realpath(r) for r in roots]
+    newest = {}
+    for mtime, _mtime_ns, port, info in all_instances(instances_dir, win_bridge):
+        project = info.get("project_path")
+        if not isinstance(project, str):
+            continue
+        resolved = os.path.realpath(project)
+        if not any(resolved == root or resolved.startswith(root + os.sep) for root in resolved_roots):
+            continue
+        digest = hashlib.md5(project.encode()).hexdigest()
+        stamp = (mtime, port)
+        if digest not in newest or stamp > newest[digest][0]:
+            newest[digest] = (stamp, info)
+    out = []
+    for _digest, (_, info) in sorted(newest.items()):
+        clean = {k: v for k, v in info.items() if not k.startswith("_")}
+        has_pair = bool(isinstance(clean.get("pair_socket"), str) and clean.get("pair_socket"))
+        clean.pop("pair_socket", None)
+        clean["has_pair_socket"] = has_pair
+        out.append(clean)
+    payload = INSTANCES_REPLY_PREFIX + json.dumps(out, separators=(",", ":")).encode("utf-8") + b"\n"
+    try:
+        conn.sendall(payload)
+    except OSError:
+        pass
+    conn.close()
+
+
+def authenticate(conn, secrets_dir, instances_dir, payload, win_bridge=None):
     """The digest an authenticated preamble names, or None after closing it.
 
     Every preamble but `health` carries the secret `agent-sbx.sh` provisioned
@@ -2321,7 +2702,7 @@ def authenticate(conn, secrets_dir, instances_dir, payload):
         sys.stderr.write("jb-ide-relayd: rejected a preamble without a project "
                          "digest and secret\n")
         return None
-    if not authorized(secrets_dir, instances_dir, digest, secret):
+    if not authorized(secrets_dir, instances_dir, digest, secret, win_bridge):
         conn.close()
         sys.stderr.write("jb-ide-relayd: refused %s: no provisioned secret matches\n"
                          % digest)
@@ -2329,7 +2710,7 @@ def authenticate(conn, secrets_dir, instances_dir, payload):
     return digest
 
 
-def handle(conn, instances_dir, secrets_dir, allow_state):
+def handle(conn, instances_dir, secrets_dir, allow_state, win_bridge=None):
     payload = read_preamble(conn)
     if payload is None:
         conn.close()
@@ -2346,27 +2727,34 @@ def handle(conn, instances_dir, secrets_dir, allow_state):
             pass
         conn.close()
         return
+    if payload.startswith(INSTANCES_PREFIX):
+        reply_instances(conn, instances_dir, secrets_dir,
+                        payload[len(INSTANCES_PREFIX):], win_bridge)
+        return
     if payload.startswith(MCP_PORT_PREFIX):
-        digest = authenticate(conn, secrets_dir, instances_dir, payload[len(MCP_PORT_PREFIX):])
+        digest = authenticate(conn, secrets_dir, instances_dir,
+                              payload[len(MCP_PORT_PREFIX):], win_bridge)
         if digest is not None:
-            reply_mcp_port(conn, instances_dir, digest)
+            reply_mcp_port(conn, instances_dir, digest, win_bridge)
         return
     if payload.startswith(MCP_PREFIX):
-        digest = authenticate(conn, secrets_dir, instances_dir, payload[len(MCP_PREFIX):])
+        digest = authenticate(conn, secrets_dir, instances_dir,
+                              payload[len(MCP_PREFIX):], win_bridge)
         if digest is not None:
-            relay_mcp(conn, instances_dir, digest, allow_state)
+            relay_mcp(conn, instances_dir, digest, allow_state, win_bridge)
         return
     if payload.startswith(PAIR_PREFIX):
-        digest = authenticate(conn, secrets_dir, instances_dir, payload[len(PAIR_PREFIX):])
+        digest = authenticate(conn, secrets_dir, instances_dir,
+                              payload[len(PAIR_PREFIX):], win_bridge)
         if digest is not None:
-            relay_pair(conn, instances_dir, digest)
+            relay_pair(conn, instances_dir, digest, win_bridge)
         return
-    digest = authenticate(conn, secrets_dir, instances_dir, payload)
+    digest = authenticate(conn, secrets_dir, instances_dir, payload, win_bridge)
     if digest is not None:
-        relay_rpc(conn, instances_dir, digest, allow_state)
+        relay_rpc(conn, instances_dir, digest, allow_state, win_bridge)
 
 
-def serve(conn, instances_dir, secrets_dir, allow_state):
+def serve(conn, instances_dir, secrets_dir, allow_state, win_bridge=None):
     """`handle` for one connection, with the socket closed whatever happens.
 
     A connection that fails in a way nobody anticipated must not leave its
@@ -2375,7 +2763,7 @@ def serve(conn, instances_dir, secrets_dir, allow_state):
     accepting the rest.
     """
     try:
-        handle(conn, instances_dir, secrets_dir, allow_state)
+        handle(conn, instances_dir, secrets_dir, allow_state, win_bridge)
     except Exception as err:
         sys.stderr.write("jb-ide-relayd: connection failed: %s: %s\n"
                          % (type(err).__name__, err))
@@ -2415,12 +2803,21 @@ def main(argv):
                              "defaults")
     parser.add_argument("--no-rpc-filter", action="store_true",
                         help="relay the IDE's RPC channel unfiltered")
+    parser.add_argument("--win-bridge-addr", default="",
+                        help="Windows bridge address (host:port, e.g. 127.0.0.1:27184)")
+    parser.add_argument("--win-bridge-secret-file", default="",
+                        help="path to 64-char hex secret for the Windows bridge")
+    parser.add_argument("--wsl-distro", default="",
+                        help="WSL distro name for //wsl.localhost/<distro>/... mapping "
+                             "(default: $WSL_DISTRO_NAME)")
     args = parser.parse_args(argv)
 
     config_path = args.config or default_config_path()
     try:
         allow_state = AllowState(config_path, args.allow_tool, args.no_tool_filter,
                                  args.no_rpc_filter, args.allow_rpc)
+        win_bridge = resolve_win_bridge(config_path, args.win_bridge_addr,
+                                        args.win_bridge_secret_file, args.wsl_distro)
     except (OSError, ValueError) as err:
         # Refused rather than falling back to the defaults: a config file that
         # does not load would otherwise leave a list the operator thinks they
@@ -2429,7 +2826,7 @@ def main(argv):
         return EX_CONFIG
 
     instances_dir = resolve_instances(args.instances)
-    if not os.path.isdir(instances_dir):
+    if win_bridge is None and not os.path.isdir(instances_dir):
         sys.stderr.write("jb-ide-relayd: no instance directory at %s\n" % instances_dir)
         return 1
 
@@ -2463,6 +2860,9 @@ def main(argv):
         return 1
     sys.stderr.write("jb-ide-relayd: listening on 127.0.0.1:%d, instances %s\n"
                      % (args.port, instances_dir))
+    if win_bridge is not None:
+        sys.stderr.write("jb-ide-relayd: Windows bridge %s:%d (distro %s)\n"
+                         % (win_bridge.host, win_bridge.port, win_bridge.distro))
     report_allow(allow_state.patterns, allow_state.source)
     report_allow_rpc(allow_state.methods, allow_state.rpc_source)
     install_reload_handler(allow_state)
@@ -2473,7 +2873,7 @@ def main(argv):
         except OSError:
             continue
         threading.Thread(target=serve,
-                         args=(conn, instances_dir, secrets_dir, allow_state),
+                         args=(conn, instances_dir, secrets_dir, allow_state, win_bridge),
                          daemon=True).start()
 
 
