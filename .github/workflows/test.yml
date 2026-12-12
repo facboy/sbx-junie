@@ -1,0 +1,33 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request: {}
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: win-bridge/go.mod
+          cache: false
+
+      - name: Run Python unit tests
+        run: python3 -B -m unittest discover -s tests
+
+      - name: Run win-bridge Go tests
+        working-directory: win-bridge
+        run: go test ./...
