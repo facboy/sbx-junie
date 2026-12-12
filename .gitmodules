@@ -1,3 +1,0 @@
-[submodule "sbx-kits-contrib"]
-	path = sbx-kits-contrib
-	url = git@github.com:docker/sbx-kits-contrib.git
