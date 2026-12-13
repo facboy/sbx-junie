@@ -15,7 +15,7 @@ The repository is split into three v3 kits:
 - `junie` on the host at `~/.local/bin/junie` and/or Antigravity `agy` at `~/.local/bin/agy` — the sandbox runs those host binaries rather than installing or updating its own.
 - `sbx`, and `bindfs` for the read-only views of `~/.junie` and `~/.gemini`.
 - `python3` for both relay halves and Antigravity's config hooks; the daemon reads its config with the stdlib `tomllib`, so 3.11 is its floor.
-- An API key (`JUNIE_API_KEY`, `GEMINI_API_KEY`, or another BYOK provider key declared in [`junie-mixin/junie-mixin.yaml`](junie-mixin/junie-mixin.yaml)), or Antigravity's host Google OAuth token (`~/.gemini/antigravity-cli/antigravity-oauth-token`).
+- An API key (`JUNIE_API_KEY`, `GEMINI_API_KEY`, or another BYOK provider key declared in [`junie-mixin/junie-mixin.yaml`](junie-mixin/junie-mixin.yaml)), or `sbx` proxy-managed Google OAuth for Antigravity (`~/.gemini/antigravity-cli/antigravity-oauth-token-unified`).
 
 ## Setup
 
@@ -110,9 +110,10 @@ digest of its path name the per-project state directory.
   `AGENT_SBX_PROVIDER` / `AGENT_SBX_MODEL` are set. Each project gets a writable `_gemini/` home
   under `sbx-state/<name>-<digest>/_gemini` (passed via `GEMINI_HOME` and `ANTIGRAVITY_GEMINI_DIR`),
   linking `AGENTS.md`, `docs/`, and `tools/` from `~/.junie` plus `AGENTS.md`, `GEMINI.md`,
-  `antigravity-oauth-token`, `installation_id`, `skills/`, `rules/`, `plugins/`, and `hooks/`
+  `installation_id`, `skills/`, `rules/`, `plugins/`, and `hooks/`
   read-only from `~/.gemini`, and seeding `antigravity-cli/settings.json` and
-  `config/mcp_config.json` on first run.
+  `config/mcp_config.json` on first run (while `sbx` provides proxy-managed OAuth via
+  `antigravity-cli/antigravity-oauth-token-unified`).
 
 The host paths it passes:
 

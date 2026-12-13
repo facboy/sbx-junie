@@ -351,5 +351,50 @@ class SetupGeminiBindfsTest(unittest.TestCase):
             self.assertIn(str(config / "agent-sbx" / "gemini_ro" / "_gemini"), calls)
 
 
+class AntigravityUnifiedOAuthTest(unittest.TestCase):
+    """`antigravity-mixin` and `agent-init.sh` use `antigravity-oauth-token-unified`."""
+
+    def test_mixin_declares_unified_credential_file_and_hosts(self):
+        mixin = (ROOT / "antigravity-mixin" / "antigravity-mixin.yaml").read_text()
+        self.assertIn(
+            'path: "~/.gemini/antigravity-cli/antigravity-oauth-token-unified"',
+            mixin,
+        )
+        self.assertIn("unified: true", mixin)
+        self.assertIn("- businessaicode.googleapis.com", mixin)
+        self.assertIn("- play.googleapis.com", mixin)
+
+    def test_agent_init_copies_unified_oauth_token_before_symlinking_gemini(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            home = base / "home"
+            cli_dir = home / ".gemini" / "antigravity-cli"
+            cli_dir.mkdir(parents=True)
+            token_path = cli_dir / "antigravity-oauth-token-unified"
+            token_path.write_text('{"unified":true}\n')
+            gemini_home = base / "gemini-home"
+            gemini_home.mkdir()
+
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(home),
+                "GEMINI_HOME": str(gemini_home),
+                "AGENT_SBX_UV": "0",
+                "AGENT_SBX_PNPM": "0",
+            }
+            done = subprocess.run(
+                ["sh", str(KIT_BIN / "agent-init.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(0, done.returncode, done.stderr)
+            self.assertTrue((home / ".gemini").is_symlink())
+            self.assertEqual((home / ".gemini").resolve(), gemini_home.resolve())
+            copied = gemini_home / "antigravity-cli" / "antigravity-oauth-token-unified"
+            self.assertTrue(copied.is_file())
+            self.assertEqual('{"unified":true}\n', copied.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

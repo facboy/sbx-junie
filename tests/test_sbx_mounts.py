@@ -465,6 +465,9 @@ class AgentAndBaseKitTest(unittest.TestCase):
         (self.gemini_ro / "antigravity-cli" / "rules").mkdir(parents=True)
         (self.gemini_ro / "config").mkdir(parents=True)
         (self.gemini_ro / "antigravity-cli" / "antigravity-oauth-token").write_text("oauth\n")
+        (self.gemini_ro / "antigravity-cli" / "antigravity-oauth-token-unified").write_text(
+            "oauth-unified\n"
+        )
         (self.gemini_ro / "antigravity-cli" / "settings.json").write_text('{"theme":"dark"}\n')
         (self.gemini_ro / "antigravity-cli" / "settings.json").chmod(0o400)
         (self.gemini_ro / "config" / "mcp_config.json").write_text('{"mcpServers":{}}\n')
@@ -579,11 +582,15 @@ class AgentAndBaseKitTest(unittest.TestCase):
         self.assertEqual((gh / "tools").resolve(), (self.junie_ro / "tools").resolve())
         self.assertFalse((gh / "antigravity-cli" / "antigravity-oauth-token").exists())
         self.assertFalse((gh / "antigravity-cli" / "antigravity-oauth-token").is_symlink())
+        self.assertFalse((gh / "antigravity-cli" / "antigravity-oauth-token-unified").exists())
+        self.assertFalse((gh / "antigravity-cli" / "antigravity-oauth-token-unified").is_symlink())
         self.assertFalse(any("antigravity-oauth-token" in arg for arg in self.passed_args()))
         self.assertEqual(
             (gh / "antigravity-cli" / "skills").resolve(),
             (self.gemini_ro / "antigravity-cli" / "skills").resolve(),
         )
+        unified = gh / "antigravity-cli" / "antigravity-oauth-token-unified"
+        unified.write_text('{"unified":true}\n')
         settings = gh / "antigravity-cli" / "settings.json"
         self.assertFalse(settings.is_symlink())
         self.assertTrue(os.access(settings, os.W_OK))
@@ -591,6 +598,13 @@ class AgentAndBaseKitTest(unittest.TestCase):
         done2 = self.run_script(["--agent", "agy"])
         self.assertEqual(0, done2.returncode, done2.stderr)
         self.assertEqual('{"custom":true}\n', settings.read_text())
+        self.assertEqual('{"unified":true}\n', unified.read_text())
+        unified.unlink()
+        unified.symlink_to(self.gemini_ro / "antigravity-cli" / "antigravity-oauth-token-unified")
+        done3 = self.run_script(["--agent", "agy"])
+        self.assertEqual(0, done3.returncode, done3.stderr)
+        self.assertFalse(unified.exists())
+        self.assertFalse(unified.is_symlink())
 
     def test_antigravity_runs_with_only_gemini_ro_populated(self):
         for item in self.junie_ro.iterdir():

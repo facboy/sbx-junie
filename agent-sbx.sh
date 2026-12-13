@@ -429,6 +429,9 @@ init_gemini_home() {
 			fi
 		done
 		rm -f "${GEMINI_HOME}/antigravity-cli/antigravity-oauth-token"
+		if [[ -L "${GEMINI_HOME}/antigravity-cli/antigravity-oauth-token-unified" ]]; then
+			rm -f "${GEMINI_HOME}/antigravity-cli/antigravity-oauth-token-unified"
+		fi
 		for cli_name in installation_id skills rules plugins hooks AGENTS.md GEMINI.md; do
 			if [[ -e "${DOT_GEMINI_RO}/antigravity-cli/${cli_name}" ]]; then
 				/usr/bin/ln -sfn "${DOT_GEMINI_RO}/antigravity-cli/${cli_name}" "${GEMINI_HOME}/antigravity-cli/${cli_name}"
