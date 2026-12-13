@@ -37,6 +37,10 @@ if [ -n "${GEMINI_HOME:-}" ] && [ -d "${GEMINI_HOME}" ]; then
 		done
 		rm -rf "${home}/.gemini"
 	fi
+	if [ -f "${GEMINI_HOME}/antigravity-cli/antigravity-oauth-token-unified" ] &&
+		[ ! -e "${GEMINI_HOME}/antigravity-cli/antigravity-oauth-token-unified-session" ]; then
+		: > "${GEMINI_HOME}/antigravity-cli/antigravity-oauth-token-unified-session"
+	fi
 	/usr/bin/ln -sfn "${GEMINI_HOME}" "${home}/.gemini"
 fi
 

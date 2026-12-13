@@ -394,6 +394,38 @@ class AntigravityUnifiedOAuthTest(unittest.TestCase):
             copied = gemini_home / "antigravity-cli" / "antigravity-oauth-token-unified"
             self.assertTrue(copied.is_file())
             self.assertEqual('{"unified":true}\n', copied.read_text())
+            session_marker = (
+                gemini_home / "antigravity-cli" / "antigravity-oauth-token-unified-session"
+            )
+            self.assertTrue(session_marker.is_file())
+            self.assertEqual("", session_marker.read_text())
+
+    def test_agent_init_skips_session_marker_without_unified_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            home = base / "home"
+            home.mkdir(parents=True)
+            gemini_home = base / "gemini-home"
+            (gemini_home / "antigravity-cli").mkdir(parents=True)
+
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(home),
+                "GEMINI_HOME": str(gemini_home),
+                "AGENT_SBX_UV": "0",
+                "AGENT_SBX_PNPM": "0",
+            }
+            done = subprocess.run(
+                ["sh", str(KIT_BIN / "agent-init.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(0, done.returncode, done.stderr)
+            session_marker = (
+                gemini_home / "antigravity-cli" / "antigravity-oauth-token-unified-session"
+            )
+            self.assertFalse(session_marker.exists())
 
 
 if __name__ == "__main__":
