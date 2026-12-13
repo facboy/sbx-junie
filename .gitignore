@@ -1,3 +1,5 @@
 .idea/
 __pycache__/
 win-bridge/*.exe
+.venv/
+.pytest_cache/
