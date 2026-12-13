@@ -9,6 +9,7 @@ secrets, which the sandbox never sees.
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -253,9 +254,23 @@ class OverlayTest(unittest.TestCase):
         sudo = self.bindir / "sudo"
         sudo.write_text("#!/bin/sh\nexit 1\n")
         sudo.chmod(0o755)
-        path = self.env["PATH"].replace("/usr/bin:/bin", "/usr/bin:/bin")
+        clean_bin = self.base / "clean-bin"
+        clean_bin.mkdir()
+        seen_dirs = set()
+        for directory in ("/usr/bin", "/bin"):
+            real = os.path.realpath(directory)
+            if real in seen_dirs or not os.path.isdir(real):
+                continue
+            seen_dirs.add(real)
+            for entry in os.scandir(real):
+                if entry.name in ("fuse-overlayfs", "sudo"):
+                    continue
+                dst = clean_bin / entry.name
+                if not dst.exists() and not dst.is_symlink():
+                    dst.symlink_to(entry.path)
         env = dict(self.env)
-        env["PATH"] = "%s%s" % (self.bindir, ":/bin")
+        env["PATH"] = "%s:%s" % (self.bindir, clean_bin)
+        self.assertIsNone(shutil.which("fuse-overlayfs", path=env["PATH"]))
         done = subprocess.run(
             ["bash", str(SCRIPT)], cwd=self.project, env=env,
             capture_output=True, text=True)
