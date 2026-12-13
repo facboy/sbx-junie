@@ -45,12 +45,36 @@ USER root
 # and block glyphs a terminal UI draws, and DejaVu is the usual fallback.
 RUN export DEBIAN_FRONTEND=noninteractive \
  && apt-get update \
- && apt-get upgrade -y --no-install-recommends -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
  && npm install -g "playwright@${PLAYWRIGHT_VERSION}" \
  && npx playwright install-deps chromium firefox webkit \
- && apt-get install -y --no-install-recommends fonts-dejavu-core \
+ && apt-get install -y --no-install-recommends fonts-dejavu-core python3-yaml shellcheck \
  && npm uninstall -g playwright \
  && npm cache clean --force \
+ && rm -rf /var/lib/apt/lists/*
+
+# Static GitHub Actions workflow linter, placed after Playwright deps so version
+# bumps do not invalidate the browser-library layer, and before apt upgrades so
+# daily upgrades reuse this layer.
+ARG TARGETARCH
+ARG ACTIONLINT_VERSION=1.7.12
+RUN curl -fsSL -o /tmp/actionlint.tar.gz \
+     "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${TARGETARCH}.tar.gz" \
+ && curl -fsSL -o /tmp/actionlint_checksums.txt \
+     "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_checksums.txt" \
+ && grep -E "[[:space:]]actionlint_${ACTIONLINT_VERSION}_linux_${TARGETARCH}\.tar\.gz\$" /tmp/actionlint_checksums.txt \
+     | sed "s|actionlint_${ACTIONLINT_VERSION}_linux_${TARGETARCH}.tar.gz|/tmp/actionlint.tar.gz|" \
+     | sha256sum -c - \
+ && tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint \
+ && chmod 0755 /usr/local/bin/actionlint \
+ && rm -f /tmp/actionlint.tar.gz /tmp/actionlint_checksums.txt
+
+# Separate layer so daily apt upgrades produce a small delta instead of
+# invalidating the Playwright dependency layer above.
+ARG APT_UPGRADE_STAMP=""
+RUN : "${APT_UPGRADE_STAMP}" \
+ && export DEBIAN_FRONTEND=noninteractive \
+ && apt-get update \
+ && apt-get upgrade -y --no-install-recommends -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
  && rm -rf /var/lib/apt/lists/*
 
 # Dispatcher entrypoint for host-mounted agent mixins: selects SBX_AGENT if set,

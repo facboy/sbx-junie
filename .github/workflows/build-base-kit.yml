@@ -37,6 +37,7 @@ jobs:
       base_digest: ${{ steps.digest.outputs.digest }}
       should_build: ${{ steps.decide.outputs.should_build }}
       no_cache: ${{ steps.decide.outputs.no_cache }}
+      apt_upgrade_stamp: ${{ steps.decide.outputs.apt_upgrade_stamp }}
       reason: ${{ steps.decide.outputs.reason }}
     steps:
       - name: Log in to GHCR
@@ -70,6 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agent-sbx:latest"
+          apt_upgrade_stamp=""
 
           if [ "${GITHUB_EVENT_NAME}" != "schedule" ]; then
             should_build=true
@@ -92,7 +94,8 @@ jobs:
                 reason="upstream shell-docker digest changed"
               elif docker run --rm --user root --entrypoint sh "${IMAGE}" -c 'apt-get update -qq && apt-get -s -qq upgrade | grep -q "^Inst "'; then
                 should_build=true
-                no_cache=true
+                no_cache=false
+                apt_upgrade_stamp="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
                 reason="apt package updates available"
               else
                 should_build=false
@@ -104,6 +107,7 @@ jobs:
 
           echo "should_build=${should_build}" >> "$GITHUB_OUTPUT"
           echo "no_cache=${no_cache}" >> "$GITHUB_OUTPUT"
+          echo "apt_upgrade_stamp=${apt_upgrade_stamp}" >> "$GITHUB_OUTPUT"
           echo "reason=${reason}" >> "$GITHUB_OUTPUT"
 
           {
@@ -136,6 +140,7 @@ jobs:
         env:
           BASE_DIGEST: ${{ needs.check.outputs.base_digest }}
           NO_CACHE: ${{ needs.check.outputs.no_cache }}
+          APT_UPGRADE_STAMP: ${{ needs.check.outputs.apt_upgrade_stamp }}
           IS_PR: ${{ github.event_name == 'pull_request' }}
         run: |
           set -euo pipefail
@@ -145,6 +150,7 @@ jobs:
             --pull
             -f kit/kit.yaml
             --build-arg "BASE_IMAGE_DIGEST=${BASE_DIGEST}"
+            --build-arg "APT_UPGRADE_STAMP=${APT_UPGRADE_STAMP}"
             --load
             -t agent-sbx:verify
           )
@@ -154,7 +160,7 @@ jobs:
             args+=(--cache-from type=gha)
           fi
           if [ "${IS_PR}" != "true" ]; then
-            args+=(--cache-to type=gha,mode=max)
+            args+=(--cache-to type=gha,mode=max,compression=zstd,compression-level=6)
           fi
           args+=(kit)
 
@@ -176,12 +182,13 @@ jobs:
           [ "${digest_label}" = "${BASE_DIGEST}" ] || { echo "::error::Expected base digest label '${BASE_DIGEST}', got '${digest_label}'"; exit 1; }
 
           docker run --rm --entrypoint sh agent-sbx:verify -c \
-            'test -x /usr/local/bin/sbx-entrypoint && command -v dockerd >/dev/null && command -v docker >/dev/null'
+            'test -x /usr/local/bin/sbx-entrypoint && command -v dockerd >/dev/null && command -v docker >/dev/null && command -v actionlint >/dev/null && command -v shellcheck >/dev/null && python3 -c "import yaml"'
 
       - name: Push to GHCR
         if: github.event_name != 'pull_request'
         env:
           BASE_DIGEST: ${{ needs.check.outputs.base_digest }}
+          APT_UPGRADE_STAMP: ${{ needs.check.outputs.apt_upgrade_stamp }}
           REASON: ${{ needs.check.outputs.reason }}
         run: |
           set -euo pipefail
@@ -193,8 +200,9 @@ jobs:
             --platform linux/amd64 \
             -f kit/kit.yaml \
             --build-arg "BASE_IMAGE_DIGEST=${BASE_DIGEST}" \
+            --build-arg "APT_UPGRADE_STAMP=${APT_UPGRADE_STAMP}" \
             --cache-from type=gha \
-            --push \
+            --output type=registry,compression=zstd,compression-level=6 \
             -t "${IMAGE}:latest" \
             -t "${IMAGE}:${DATED}" \
             kit
