@@ -105,10 +105,12 @@ jobs:
             fi
           fi
 
-          echo "should_build=${should_build}" >> "$GITHUB_OUTPUT"
-          echo "no_cache=${no_cache}" >> "$GITHUB_OUTPUT"
-          echo "apt_upgrade_stamp=${apt_upgrade_stamp}" >> "$GITHUB_OUTPUT"
-          echo "reason=${reason}" >> "$GITHUB_OUTPUT"
+          {
+            echo "should_build=${should_build}"
+            echo "no_cache=${no_cache}"
+            echo "apt_upgrade_stamp=${apt_upgrade_stamp}"
+            echo "reason=${reason}"
+          } >> "$GITHUB_OUTPUT"
 
           {
             echo "### Base kit check"

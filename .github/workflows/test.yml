@@ -35,3 +35,6 @@ jobs:
       - name: Run win-bridge Go tests
         working-directory: win-bridge
         run: go test ./...
+
+      - name: Lint GitHub Actions workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
