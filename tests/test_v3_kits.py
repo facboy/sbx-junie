@@ -440,6 +440,7 @@ class KitRootlessDockerTest(unittest.TestCase):
     def test_kit_dockerfile_strips_vm_root_and_sets_rootless_docker(self):
         dockerfile = (ROOT / "kit" / "kit.dockerfile").read_text()
         self.assertIn("docker-ce-rootless-extras", dockerfile)
+        self.assertIn("iproute2", dockerfile)
         self.assertIn("slirp4netns", dockerfile)
         self.assertIn("uidmap", dockerfile)
         self.assertIn("rm -f /etc/sudoers.d/agent", dockerfile)
@@ -447,8 +448,16 @@ class KitRootlessDockerTest(unittest.TestCase):
         self.assertIn("gpasswd -d agent docker", dockerfile)
         self.assertIn("DOCKER_HOST=", dockerfile)
         self.assertIn("/usr/local/bin/start-rootless-docker", dockerfile)
+        self.assertIn('runtime_dir="/tmp/agent-runtime"', dockerfile)
         self.assertIn('HOME="${HOME:-/home/agent}"', dockerfile)
-        self.assertNotIn("com.docker.sandboxes.start-docker", dockerfile)
+        self.assertIn('LABEL com.docker.sandboxes.start-docker="false"', dockerfile)
+
+    def test_mixins_start_rootless_docker(self):
+        for rel in (
+            pathlib.Path("antigravity-mixin") / "antigravity-mixin.yaml",
+            pathlib.Path("junie-mixin") / "junie-mixin.yaml",
+        ):
+            self.assertIn("/usr/local/bin/start-rootless-docker", (ROOT / rel).read_text())
 
     def test_kit_dockerfile_and_agent_init_set_umask(self):
         dockerfile = (ROOT / "kit" / "kit.dockerfile").read_text()

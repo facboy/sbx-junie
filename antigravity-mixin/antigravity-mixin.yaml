@@ -200,3 +200,17 @@ capabilities:
             - JB_IDE_WATCH_INTERVAL
             - JB_IDE_MCP_CONFIG
           description: Watch for host IDEs opened later and update Antigravity's MCP configuration
+
+        - command:
+            - sh
+            - /usr/local/bin/start-rootless-docker
+          user: agent
+          env:
+            - HTTP_PROXY
+            - HTTPS_PROXY
+            - NO_PROXY
+            - http_proxy
+            - https_proxy
+            - no_proxy
+            - DOCKER_HOST
+          description: Start rootless dockerd for Testcontainers

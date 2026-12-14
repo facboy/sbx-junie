@@ -181,13 +181,13 @@ jobs:
           [ "${flavor}" = "agent-sbx" ] || { echo "::error::Expected flavor 'agent-sbx', got '${flavor}'"; exit 1; }
 
           start_docker=$(docker inspect --format '{{ index .Config.Labels "com.docker.sandboxes.start-docker" }}' agent-sbx:verify)
-          [ "${start_docker}" = "true" ] || { echo "::error::Expected start-docker 'true', got '${start_docker}'"; exit 1; }
+          [ "${start_docker}" = "false" ] || { echo "::error::Expected start-docker 'false', got '${start_docker}'"; exit 1; }
 
           digest_label=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.base.digest" }}' agent-sbx:verify)
           [ "${digest_label}" = "${BASE_DIGEST}" ] || { echo "::error::Expected base digest label '${BASE_DIGEST}', got '${digest_label}'"; exit 1; }
 
           docker run --rm --entrypoint sh agent-sbx:verify -c \
-            'test -x /usr/local/bin/sbx-entrypoint && command -v dockerd >/dev/null && command -v docker >/dev/null && command -v actionlint >/dev/null && command -v shellcheck >/dev/null && python3 -c "import yaml"'
+            'test -x /usr/local/bin/sbx-entrypoint && command -v dockerd >/dev/null && command -v dockerd-rootless.sh >/dev/null && command -v ip >/dev/null && command -v docker >/dev/null && command -v actionlint >/dev/null && command -v shellcheck >/dev/null && python3 -c "import yaml"'
 
       - name: Compute image tags
         if: github.event_name != 'pull_request'

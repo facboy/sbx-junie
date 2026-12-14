@@ -182,3 +182,17 @@ capabilities:
               && chmod +x /home/agent/.local/bin/junie /home/agent/.local/bin/junie-tty-filter.py
           user: agent
           description: Install the terminal filter over the junie symlink
+
+        - command:
+            - sh
+            - /usr/local/bin/start-rootless-docker
+          user: agent
+          env:
+            - HTTP_PROXY
+            - HTTPS_PROXY
+            - NO_PROXY
+            - http_proxy
+            - https_proxy
+            - no_proxy
+            - DOCKER_HOST
+          description: Start rootless dockerd for Testcontainers

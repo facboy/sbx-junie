@@ -51,6 +51,7 @@ RUN export DEBIAN_FRONTEND=noninteractive \
       docker-ce-rootless-extras \
       fonts-dejavu-core \
       fuse-overlayfs \
+      iproute2 \
       python3-yaml \
       shellcheck \
       slirp4netns \
@@ -94,7 +95,7 @@ RUN cat <<'EOF' > /usr/local/bin/start-rootless-docker && chmod 0755 /usr/local/
 #!/bin/sh
 export HOME="${HOME:-/home/agent}"
 export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
-runtime_dir="${XDG_RUNTIME_DIR:-/tmp/agent-runtime}"
+runtime_dir="/tmp/agent-runtime"
 export XDG_RUNTIME_DIR="${runtime_dir}"
 mkdir -p -m 0700 "${runtime_dir}"
 if [ ! -S "${runtime_dir}/docker.sock" ] && command -v dockerd-rootless.sh >/dev/null 2>&1; then
@@ -133,7 +134,6 @@ RUN printf 'umask 022\n' > /etc/profile.d/00-umask.sh && chmod 0644 /etc/profile
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     PATH="/home/agent/.local/bin:${PATH}" \
-    XDG_RUNTIME_DIR="/tmp/agent-runtime" \
     DOCKER_HOST="unix:///tmp/agent-runtime/docker.sock"
 
 # Back to the base's own user: `USER root` above would otherwise be the last word,
@@ -143,6 +143,8 @@ USER agent
 # Overrides the base's inherited flavor -- left alone it would report
 # "shell-docker" rather than this kit.
 LABEL com.docker.sandboxes.flavor="agent-sbx"
+# Disables the inherited rootful dockerd startup from shell-docker; Testcontainers uses rootless Docker.
+LABEL com.docker.sandboxes.start-docker="false"
 
 # Nothing in sbx reads this; records what the floating base resolved to at build
 # time, which is the one place the produced image says what it was built on.

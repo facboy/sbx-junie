@@ -28,6 +28,5 @@ capabilities:
             - http_proxy
             - https_proxy
             - no_proxy
-            - XDG_RUNTIME_DIR
             - DOCKER_HOST
           description: Start rootless dockerd for Testcontainers
