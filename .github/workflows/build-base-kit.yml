@@ -138,8 +138,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and populate cache (linux/amd64)
+      - name: Compute image tags
         if: github.event_name != 'pull_request'
+        id: meta
+        run: |
+          set -euo pipefail
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agent-sbx" >> "$GITHUB_OUTPUT"
+          echo "dated=$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push by digest (linux/amd64)
+        if: github.event_name != 'pull_request'
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: kit
@@ -152,19 +161,30 @@ jobs:
             APT_UPGRADE_STAMP=${{ needs.check.outputs.apt_upgrade_stamp }}
           cache-from: ${{ needs.check.outputs.no_cache == 'true' && '' || 'type=gha' }}
           cache-to: type=gha,mode=max,compression=zstd,compression-level=6
-          outputs: type=cacheonly
+          outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true,compression=zstd,compression-level=6,oci-mediatypes=true
+
+      - name: Pull pushed image for verification
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker pull "${IMAGE}@${DIGEST}"
+          docker tag "${IMAGE}@${DIGEST}" agent-sbx:verify
 
       - name: Load image for verification (linux/amd64)
+        if: github.event_name == 'pull_request'
         uses: docker/build-push-action@v7
         with:
           context: kit
           file: kit/kit.yaml
           platforms: linux/amd64
-          pull: ${{ github.event_name == 'pull_request' }}
+          pull: true
           build-args: |
             BASE_IMAGE_DIGEST=${{ needs.check.outputs.base_digest }}
             APT_UPGRADE_STAMP=${{ needs.check.outputs.apt_upgrade_stamp }}
-          cache-from: ${{ github.event_name == 'pull_request' && 'type=gha' || '' }}
+          cache-from: type=gha
           load: true
           tags: agent-sbx:verify
 
@@ -191,29 +211,18 @@ jobs:
           docker run --rm --entrypoint sh agent-sbx:verify -c \
             'test -x /usr/local/bin/sbx-entrypoint && command -v dockerd >/dev/null && command -v dockerd-rootless.sh >/dev/null && command -v ip >/dev/null && command -v docker >/dev/null && command -v actionlint >/dev/null && command -v shellcheck >/dev/null && python3 -c "import yaml"'
 
-      - name: Compute image tags
+      - name: Tag verified image in GHCR
         if: github.event_name != 'pull_request'
-        id: meta
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DATED: ${{ steps.meta.outputs.dated }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agent-sbx" >> "$GITHUB_OUTPUT"
-          echo "dated=$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-
-      - name: Push to GHCR
-        if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v7
-        with:
-          context: kit
-          file: kit/kit.yaml
-          platforms: linux/amd64
-          build-args: |
-            BASE_IMAGE_DIGEST=${{ needs.check.outputs.base_digest }}
-            APT_UPGRADE_STAMP=${{ needs.check.outputs.apt_upgrade_stamp }}
-          cache-from: type=gha
-          tags: |
-            ${{ steps.meta.outputs.image }}:latest
-            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.dated }}
-          outputs: type=registry,compression=zstd,compression-level=6,oci-mediatypes=true
+          docker buildx imagetools create \
+            -t "${IMAGE}:latest" \
+            -t "${IMAGE}:${DATED}" \
+            "${IMAGE}@${DIGEST}"
 
       - name: Write publish summary
         if: github.event_name != 'pull_request'

@@ -435,6 +435,7 @@ class KitRootlessDockerTest(unittest.TestCase):
         self.assertNotIn("com.docker.sandbox/dockerd@1", kit_yaml)
         self.assertNotIn("com.docker.sandbox/privileged@1", kit_yaml)
         self.assertIn("com.docker.sandbox/lifecycle@1", kit_yaml)
+        self.assertIn("mknod -m 0666 /dev/net/tun c 10 200", kit_yaml)
         self.assertIn("/usr/local/bin/start-rootless-docker", kit_yaml)
 
     def test_kit_dockerfile_strips_vm_root_and_sets_rootless_docker(self):
@@ -457,7 +458,9 @@ class KitRootlessDockerTest(unittest.TestCase):
             pathlib.Path("antigravity-mixin") / "antigravity-mixin.yaml",
             pathlib.Path("junie-mixin") / "junie-mixin.yaml",
         ):
-            self.assertIn("/usr/local/bin/start-rootless-docker", (ROOT / rel).read_text())
+            content = (ROOT / rel).read_text()
+            self.assertIn("mknod -m 0666 /dev/net/tun c 10 200", content)
+            self.assertIn("/usr/local/bin/start-rootless-docker", content)
 
     def test_kit_dockerfile_and_agent_init_set_umask(self):
         dockerfile = (ROOT / "kit" / "kit.dockerfile").read_text()

@@ -19,6 +19,13 @@ capabilities:
       startup:
         - command:
             - sh
+            - -c
+            - 'mkdir -p /dev/net && [ -c /dev/net/tun ] || mknod -m 0666 /dev/net/tun c 10 200'
+          user: root
+          description: Create /dev/net/tun device node for rootless Docker (slirp4netns)
+
+        - command:
+            - sh
             - /usr/local/bin/start-rootless-docker
           user: agent
           env:
