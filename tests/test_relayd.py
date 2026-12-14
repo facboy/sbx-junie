@@ -797,7 +797,8 @@ class McpAuthInjectionTest(unittest.TestCase):
             received += chunk
         upstream_peer.close()
         thread.join(timeout=5)
-        self.assertIn(b"\r\nIJ_MCP_AUTH_TOKEN: mcp-secret\r\n\r\n" + body, received)
+        expected_body = json.dumps(json.loads(body)).encode()
+        self.assertIn(b"\r\nIJ_MCP_AUTH_TOKEN: mcp-secret\r\n\r\n" + expected_body, received)
 
 
 class ExitStatusTest(unittest.TestCase):
@@ -1158,12 +1159,12 @@ class PatchGateTest(unittest.TestCase):
                                command='apply_patch --input %s' % json.dumps(body)))
         self.assert_refused(session)
 
-    def test_a_patch_naming_no_file_is_forwarded(self):
-        # Nothing to resolve is not the same as something that escapes: the IDE
-        # answers an empty patch itself.
+    def test_a_patch_naming_no_file_is_refused(self):
+        # An empty patch names no file to validate, so it fails closed.
         session = self.session()
-        raw = session.send(path_call("apply_patch", input="*** Begin Patch\n*** End Patch"))
-        self.assertEqual(session.forwarded(), raw)
+        session.send(path_call("apply_patch", input="*** Begin Patch\n*** End Patch"))
+        self.assertIn(relayd.PATCH_UNREADABLE,
+                      self.assert_refused(session)["error"]["message"])
 
     def test_a_patch_against_another_open_project_is_refused(self):
         # The body's targets are relative, so they resolve against the project the
@@ -1707,3 +1708,130 @@ class WslWinBridgeTest(unittest.TestCase):
             args = forwarded["params"]["arguments"]
             self.assertEqual(ide_proj, args["projectPath"])
             self.assertEqual(ide_proj + "/app.py", args["file_path"])
+
+
+class SecurityHardeningTest(unittest.TestCase):
+    """Regression tests for findings 29-34 in `bin/jb-ide-relayd`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = pathlib.Path(self.tmp.name)
+        self.project = base / "project"
+        self.project.mkdir()
+        self.outside = base / "outside"
+        self.outside.mkdir()
+
+    def session(self, allow=ALLOW):
+        session = SpliceSession(allow, str(self.project))
+        self.addCleanup(session.close)
+        return session
+
+    def test_default_allow_tools_is_strict_read_only_set(self):
+        expected = {
+            "analyze_calls",
+            "get_project_dependencies",
+            "get_project_modules",
+            "get_run_configurations",
+            "get_symbol_info",
+            "search_file",
+            "search_regex",
+            "search_symbol",
+            "search_text",
+        }
+        self.assertEqual(set(relayd.DEFAULT_ALLOW_TOOLS), expected)
+        for removed in (
+            "read_file", "create_new_file", "apply_patch", "list_directory_tree",
+            "create_notebook", "edit_notebook", "read_notebook", "read_notebook_cell",
+            "get_notebook_state", "git_status", "get_repositories", "get_changelists",
+            "create_changelist", "get_python_environment", "get_file_problems",
+            "open_file_in_editor", "rename_refactoring", "execute_tool",
+        ):
+            self.assertFalse(relayd.allowed_tool(removed, relayd.DEFAULT_ALLOW_TOOLS), removed)
+
+    def test_bare_lf_http_smuggling_is_rejected_and_closed(self):
+        session = self.session()
+        smuggled = (
+            b"POST /mcp HTTP/1.1\nHost: localhost\nContent-Length: 85\n\n"
+            b'{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"execute_terminal_command"}}'
+            b"GET /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n"
+        )
+        session.client.sendall(smuggled)
+        head, body = session.client_reader.read_message()
+        self.assertIn(b"400", head)
+        self.assertEqual(json.loads(body)["error"]["code"], -32700)
+        self.assertTrue(session.ide_is_silent())
+
+    def test_header_lf_injection_and_colon_space_are_rejected(self):
+        self.assertTrue(relayd.framing_conflict(
+            b"POST /mcp HTTP/1.1\r\nX-Test: a\nTransfer-Encoding: chunked\r\n\r\n"
+        ))
+        self.assertTrue(relayd.framing_conflict(
+            b"POST /mcp HTTP/1.1\r\nTransfer-Encoding : chunked\r\n\r\n"
+        ))
+        self.assertTrue(relayd.framing_conflict(
+            b"BAD_START_LINE\r\nContent-Length: 0\r\n\r\n"
+        ))
+
+    def test_apply_patch_leading_space_tab_diff_and_double_ab_strip(self):
+        for body in (
+            "*** Begin Patch\n*** Update File:  /etc/passwd\n+x\n*** End Patch",
+            "*** Begin Patch\n*** Update File:  ../escape.txt\n+x\n*** End Patch",
+            "*** Begin Patch\n*** Move to:  ../escape.txt\n*** End Patch",
+            "--- /dev/null\n+++\t/etc/passwd\n+x\n",
+            "diff --git a/src/ok.py b/../escape.txt\n",
+        ):
+            session = self.session(("apply_patch",))
+            session.send(json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "apply_patch", "arguments": {"input": body}},
+            }).encode())
+            self.assertEqual(session.reply_to_client()["error"]["code"], -32602, body)
+            self.assertTrue(session.ide_is_silent())
+
+        # `a/a/file.txt` must only strip one `a/` prefix, leaving `a/file.txt` inside project.
+        self.assertEqual(
+            relayd.patch_paths("--- a/a/file.txt\n+++ b/a/file.txt\n+x\n"),
+            ["a/file.txt", "a/file.txt"],
+        )
+
+    def test_nested_execute_tool_is_refused(self):
+        session = self.session(("execute_tool", "get_*"))
+        session.send(json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "execute_tool",
+                "arguments": {"command": "execute_tool --command 'execute_terminal_command'"},
+            },
+        }).encode())
+        self.assertEqual(session.reply_to_client()["error"]["code"], -32601)
+        self.assertTrue(session.ide_is_silent())
+
+    def test_duplicate_json_keys_are_rejected_with_400(self):
+        session = self.session()
+        session.send(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"ping"}')
+        head, body = session.client_reader.read_message()
+        self.assertIn(b"400", head)
+        self.assertEqual(json.loads(body)["error"]["code"], -32700)
+        self.assertTrue(session.ide_is_silent())
+
+    def test_unlisted_mcp_methods_are_refused_and_allowed_methods_pass(self):
+        for method in ("resources/read", "prompts/get", "sampling/createMessage"):
+            session = self.session()
+            session.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method}).encode())
+            refusal = session.reply_to_client()
+            self.assertEqual(refusal["error"]["code"], -32601)
+            self.assertTrue(session.ide_is_silent())
+
+        for method in ("initialize", "ping", "notifications/initialized"):
+            session = self.session()
+            raw = session.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method}).encode())
+            self.assertEqual(session.forwarded(), raw)
+
+    def test_non_canonical_json_is_reserialized_before_forwarding(self):
+        session = self.session()
+        raw = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+        session.send(raw)
+        forwarded = session.forwarded()
+        _, fbody = forwarded.split(b"\r\n\r\n", 1)
+        self.assertEqual(fbody, b'{"jsonrpc": "2.0", "id": 1, "method": "ping"}')

@@ -181,32 +181,25 @@ MCP_PORT_UNKNOWN = b"JUNIE-RELAY 1 mcp-port unknown\n"
 # patterns. See "MCP tools" in ../README.md.
 DEFAULT_ALLOW_TOOLS = (
     "analyze_calls",
-    "apply_patch",
-    "create_changelist",
-    "create_new_file",
-    "create_notebook",
-    "edit_notebook",
-    "execute_tool",
-    "get_changelists",
-    "get_file_problems",
-    "get_notebook_state",
     "get_project_dependencies",
     "get_project_modules",
-    "get_python_environment",
-    "get_repositories",
     "get_run_configurations",
     "get_symbol_info",
-    "git_status",
-    "list_directory_tree",
-    "open_file_in_editor",
-    "read_file",
-    "read_notebook",
-    "read_notebook_cell",
-    "rename_refactoring",
     "search_file",
     "search_regex",
     "search_symbol",
     "search_text",
+)
+# MCP JSON-RPC methods allowed on the MCP channel. Any other method (such as
+# `resources/read` or `prompts/get`) is refused before reaching the IDE.
+DEFAULT_ALLOW_MCP_METHODS = (
+    "initialize",
+    "notifications/initialized",
+    "notifications/cancelled",
+    "notifications/roots/list_changed",
+    "ping",
+    "tools/list",
+    "tools/call",
 )
 # What the plugin may be asked for over the RPC relay, as exact method names. The
 # plugin's dispatch surface is 15 advertised services with 51 methods between
@@ -1335,22 +1328,35 @@ def is_chunked(headers):
     return headers.get(b"transfer-encoding", b"").strip().lower() == b"chunked"
 
 
-def framing_conflict(head):
-    """Whether a head names either framing header more than once or both together.
+_HTTP_TCHAR_RE = re.compile(rb"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_HTTP_TARGET_RE = re.compile(rb"^[\x21-\x7e]+$")
 
-    `parse_head` keeps the last value, which is one reading of a head that names
-    its length twice, and the daemon would forward the head with both intact: the
-    body it checked and the body the IDE reads could then differ. Sending both
-    `Content-Length` and `Transfer-Encoding` creates the same CL.TE / TE.CL
-    ambiguity, as does any `Transfer-Encoding` other than `chunked`. No client
-    sends any of these, so all are refused as unreadable.
+
+def framing_conflict(head):
+    """Whether a head has invalid HTTP framing, smuggling delimiters, or conflicts.
+
+    Rejects bare CR/LF, invalid request lines, non-token header names
+    (including whitespace before `:` and obs-fold), duplicate `Content-Length`
+    or `Transfer-Encoding`, both together, and any `Transfer-Encoding` other
+    than `chunked`.
     """
+    if not head.endswith(b"\r\n\r\n"):
+        return True
+    lines = head[:-4].split(b"\r\n")
+    if not lines or any(b"\r" in line or b"\n" in line for line in lines):
+        return True
+    start_parts = lines[0].split(b" ")
+    if (len(start_parts) != 3
+            or not _HTTP_TCHAR_RE.match(start_parts[0])
+            or not _HTTP_TARGET_RE.match(start_parts[1])
+            or start_parts[2] not in (b"HTTP/1.0", b"HTTP/1.1")):
+        return True
     seen = {}
-    for line in head.split(b"\r\n")[1:]:
+    for line in lines[1:]:
         name, sep, value = line.partition(b":")
-        if not sep:
-            continue
-        name = name.strip().lower()
+        if not sep or not _HTTP_TCHAR_RE.match(name):
+            return True
+        name = name.lower()
         if name in (b"content-length", b"transfer-encoding"):
             seen[name] = seen.get(name, 0) + 1
             if name == b"transfer-encoding" and value.strip().lower() != b"chunked":
@@ -1455,7 +1461,7 @@ def refused_tool(params, allow):
         words = shlex.split(command)
     except ValueError:
         return DISPATCHER_TOOL
-    if words and allowed_tool(words[0], allow):
+    if words and words[0] != DISPATCHER_TOOL and allowed_tool(words[0], allow):
         return None
     return words[0] if words else DISPATCHER_TOOL
 
@@ -1636,11 +1642,14 @@ def dispatcher_call(command):
 # A path a patch names, in either form the tool documents: the apply-patch header
 # (`*** Add File: x`) and the unified-diff header (`+++ b/x`). A `--- a/x` line
 # names the file being replaced, which is the same target as its `+++ b/x`.
-PATCH_FILE_MARKER = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$")
-PATCH_MOVE_MARKER = re.compile(r"^\*\*\* Move to: (.+?)\s*$")
+PATCH_FILE_MARKER = re.compile(r"^\*\*\* (?:Add|Update|Delete) File:[ \t]+(.+?)\s*$")
+PATCH_MOVE_MARKER = re.compile(r"^\*\*\* Move to:[ \t]+(.+?)\s*$")
 PATCH_CONTEXT_MARKER = re.compile(r"^\*\*\* (?:Add|Update|Delete) File:|^\*\*\* Move to:")
-PATCH_GIT_RENAME_MARKER = re.compile(r"^(?:rename|copy) (?:from|to) (.+?)\s*$")
-PATCH_DIFF_MARKER = re.compile(r"^(?:---|\+\+\+) (?:[ab]/)?(\S.*?)\s*$")
+PATCH_GIT_RENAME_MARKER = re.compile(r"^(?:rename|copy) (?:from|to)[ \t]+(.+?)\s*$")
+PATCH_GIT_DIFF_MARKER = re.compile(
+    r'^diff --git[ \t]+("(?:\\.|[^"\\])*"|\S+)[ \t]+("(?:\\.|[^"\\])*"|\S+)\s*$'
+)
+PATCH_DIFF_MARKER = re.compile(r"^(?:---|\+\+\+)[ \t]+(.+?)\s*$")
 # `/dev/null` is how a diff names a side that does not exist: an added file has no
 # `---` side and a deleted one no `+++` side, so neither names a path to check.
 PATCH_NULL = "/dev/null"
@@ -1734,6 +1743,15 @@ def patch_paths(body):
             else:
                 paths.append(target)
             continue
+        git_diff = PATCH_GIT_DIFF_MARKER.match(line)
+        if git_diff:
+            for raw_side in (git_diff.group(1), git_diff.group(2)):
+                target = unquote_diff_path(raw_side, strip_ab=True)
+                if target is None:
+                    unreadable = True
+                else:
+                    paths.append(target)
+            continue
         diff = PATCH_DIFF_MARKER.match(line)
         if diff:
             raw_diff = diff.group(1)
@@ -1781,7 +1799,7 @@ def refused_patch(params, tool, root, windows_ide=False):
     project = project_of(arguments, root)
     for body in bodies:
         paths = patch_paths(body)
-        if paths is None:
+        if not paths:
             return (-32602, PATCH_UNREADABLE)
         # One escaping target refuses the whole call, as one withheld member refuses a
         # batch: a patch has no way to drop a file and keep the rest.
@@ -2023,6 +2041,16 @@ def decode_body(head, body):
     return body
 
 
+def _no_duplicate_keys(pairs):
+    """Reject JSON objects with duplicate keys to prevent parser differentials."""
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate JSON key: %r" % (key,))
+        obj[key] = value
+    return obj
+
+
 def read_message(head, body):
     """The JSON message `body` carries, decoded and unframed, or None.
 
@@ -2036,7 +2064,7 @@ def read_message(head, body):
     if not content.strip():
         return {}
     try:
-        return json.loads(content)
+        return json.loads(content, object_pairs_hook=_no_duplicate_keys)
     except ValueError:
         return None
 
@@ -2261,7 +2289,13 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None,
         """
         if methods is not None:
             return refused_method(message, methods)
-        if message.get("method") != "tools/call":
+        method = message.get("method")
+        if not isinstance(method, str) or method not in DEFAULT_ALLOW_MCP_METHODS:
+            return refusal_body(message.get("id"),
+                                {"code": -32601,
+                                 "message": "Method '%s' is not available"
+                                            % (method if isinstance(method, str) else "")})
+        if method != "tools/call":
             return None
         name = refused_tool(message.get("params"), allow)
         if name is not None:
@@ -2351,21 +2385,36 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None,
                 note_activity()
                 _, headers = parse_head(head)
                 unreadable = framing_conflict(head)
+                if unreadable:
+                    try:
+                        answer_locked(refused_head(session.get("id"), PARSE_ERROR_REPLY,
+                                                   b"400 Bad Request"))
+                    except OSError:
+                        pass
+                    stop()
+                    return
                 body = read_body_or_lull(client_conn, headers)
                 if body is None:
                     stop()
                     return
-                if body and (allow is not None or methods is not None):
+                message = None
+                filtered = allow is not None or methods is not None
+                if body and filtered:
                     # A chunked body arrives still framed and a batch arrives as
                     # a list; both are decoded here, and a message the filter
                     # cannot read is answered rather than forwarded -- forwarding
                     # it would run whatever calls it holds without checking them.
-                    message = None if unreadable else read_message(head, body)
-                    if message is None:
+                    message = read_message(head, body)
+                    valid_shape = (
+                        isinstance(message, dict)
+                        or (isinstance(message, list)
+                            and all(isinstance(member, dict) for member in message))
+                    )
+                    if not valid_shape:
                         reply = refused_head(session.get("id"), PARSE_ERROR_REPLY,
                                              b"400 Bad Request")
                     else:
-                        calls = requests(message) if methods is not None else tool_calls(message)
+                        calls = requests(message)
                         refusal = first_refusal(calls)
                         if refusal is None:
                             reply = None
@@ -2386,19 +2435,16 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None,
                         continue
                 if finished.is_set():
                     return
-                if unreadable:
-                    stop()
-                    return
                 # A reply the daemon cannot parse cannot be filtered, so the IDE
                 # is asked for one it can read.
-                filtered = allow is not None or methods is not None
                 forwarded_head = head if not filtered else strip_accept_encoding(head)
                 forwarded_body = body
-                if (body and methods is None and ide_project_path and root
-                        and ide_project_path != root and not unreadable):
-                    msg = read_message(head, body)
-                    if msg is not None and rewrite_mcp_paths(msg, root, ide_project_path):
-                        forwarded_body = json.dumps(msg).encode()
+                if body and filtered and message is not None:
+                    if (methods is None and ide_project_path and root
+                            and ide_project_path != root):
+                        rewrite_mcp_paths(message, root, ide_project_path)
+                    forwarded_body = json.dumps(message).encode()
+                    if forwarded_body != body or is_chunked(headers):
                         forwarded_head = rebuild_head(forwarded_head, len(forwarded_body))
                 forwarded_head = inject_header(forwarded_head, auth)
                 try:
