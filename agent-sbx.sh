@@ -656,6 +656,74 @@ add_workspace_protection_mounts() {
 				MOUNTS+=("${mod_cfg}:ro")
 			done < <(find "${PWD}/.git/modules" -name config -type f -print0 2>/dev/null)
 		fi
+	elif [[ -f "${PWD}/.git" && ! -L "${PWD}/.git" ]]; then
+		MOUNTS+=("${PWD}/.git:ro")
+		local wt_mount
+		while IFS= read -r wt_mount; do
+			[[ -n "${wt_mount}" ]] && MOUNTS+=("${wt_mount}")
+		done < <(python3 - "${PWD}" "${CONFIG_HOME}" <<-'PY'
+			import os, sys
+
+			proj, config_home = sys.argv[1], sys.argv[2]
+			dot_git = os.path.join(proj, ".git")
+			try:
+			    with open(dot_git, encoding="utf-8", errors="replace") as handle:
+			        lines = handle.read().splitlines()
+			except OSError:
+			    raise SystemExit(0)
+			gitdir_raw = None
+			for line in lines:
+			    if line.startswith("gitdir:"):
+			        gitdir_raw = line[len("gitdir:"):].strip()
+			        break
+			if not gitdir_raw:
+			    raise SystemExit(0)
+			gitdir = os.path.realpath(
+			    gitdir_raw if os.path.isabs(gitdir_raw) else os.path.join(proj, gitdir_raw)
+			)
+			if not os.path.isdir(gitdir) or not os.path.isfile(os.path.join(gitdir, "HEAD")):
+			    raise SystemExit(0)
+
+			def touches_private(path):
+			    for sub in ("relay-secrets", "mount-approvals"):
+			        kept = os.path.realpath(os.path.join(config_home, sub))
+			        if path == kept or path.startswith(kept + os.sep) or kept.startswith(path + os.sep):
+			            return True
+			    return False
+
+			commondir_file = os.path.join(gitdir, "commondir")
+			if os.path.isfile(commondir_file) and not os.path.islink(commondir_file):
+			    try:
+			        with open(commondir_file, encoding="utf-8", errors="replace") as handle:
+			            common_raw = handle.read().strip()
+			    except OSError:
+			        common_raw = ""
+			    commondir = os.path.realpath(
+			        common_raw if os.path.isabs(common_raw) else os.path.join(gitdir, common_raw)
+			    ) if common_raw else gitdir
+			else:
+			    commondir = gitdir
+
+			if touches_private(gitdir) or touches_private(commondir):
+			    raise SystemExit(0)
+
+			mounts = [gitdir]
+			wt_cfg = os.path.join(gitdir, "config.worktree")
+			if os.path.isfile(wt_cfg) and not os.path.islink(wt_cfg):
+			    mounts.append(wt_cfg + ":ro")
+			if commondir != gitdir and os.path.isdir(commondir):
+			    mounts.append(commondir)
+			if os.path.isdir(commondir):
+			    hooks = os.path.join(commondir, "hooks")
+			    if os.path.isdir(hooks) and not os.path.islink(hooks):
+			        mounts.append(hooks + ":ro")
+			    cfg = os.path.join(commondir, "config")
+			    if os.path.isfile(cfg) and not os.path.islink(cfg):
+			        mounts.append(cfg + ":ro")
+			for item in dict.fromkeys(mounts):
+			    print(item)
+		PY
+		)
 	fi
 }
 

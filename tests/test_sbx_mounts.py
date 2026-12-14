@@ -759,3 +759,35 @@ class AgentAndBaseKitTest(unittest.TestCase):
         args = self.passed_args()
         self.assertNotIn("%s:ro" % (self.project / ".idea"), args)
         self.assertNotIn(str(self.project / ".git"), args)
+
+    def test_git_worktree_mounts_dot_git_file_and_commondir_protections(self):
+        main_git = self.home / "git" / "main-repo" / ".git"
+        (main_git / "hooks").mkdir(parents=True)
+        (main_git / "config").write_text("[core]\n")
+        wt_gitdir = main_git / "worktrees" / "wt1"
+        wt_gitdir.mkdir(parents=True)
+        (wt_gitdir / "HEAD").write_text("ref: refs/heads/main\n")
+        (wt_gitdir / "commondir").write_text("../..\n")
+        (wt_gitdir / "config.worktree").write_text("[core]\n")
+        (self.project / ".git").write_text("gitdir: %s\n" % wt_gitdir)
+
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertIn("%s:ro" % (self.project / ".git"), args)
+        self.assertIn(str(wt_gitdir.resolve()), args)
+        self.assertIn("%s:ro" % (wt_gitdir.resolve() / "config.worktree"), args)
+        self.assertIn(str(main_git.resolve()), args)
+        self.assertIn("%s:ro" % (main_git.resolve() / "hooks"), args)
+        self.assertIn("%s:ro" % (main_git.resolve() / "config"), args)
+
+    def test_git_worktree_pointing_outside_valid_gitdir_still_locks_dot_git_file(self):
+        bogus = self.home / "not-a-gitdir"
+        bogus.mkdir()
+        (self.project / ".git").write_text("gitdir: %s\n" % bogus)
+
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertIn("%s:ro" % (self.project / ".git"), args)
+        self.assertNotIn(str(bogus), args)
