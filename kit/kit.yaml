@@ -3,20 +3,12 @@ schemaVersion: "3"
 kind: workload
 displayName: Playwright Shell
 description: >-
-  Sandbox base workload on shell-docker with Playwright browser libraries and
-  DejaVu monospace fonts for host-mounted agents and browser caches.
+  Sandbox base workload on shell-docker with Playwright browser libraries,
+  DejaVu monospace fonts, and rootless Docker for host-mounted agents.
 version: "1.0.0"
 
 capabilities:
   - type: com.docker.sandbox/sbx@1
-
-  - type: com.docker.sandbox/dockerd@1
-    optional: true
-    description: Run the in-sandbox Docker engine
-
-  - type: com.docker.sandbox/privileged@1
-    optional: true
-    description: Run the inner Docker engine on runtimes without dockerd@1
 
   - type: com.docker.sandbox/agent-context@1
     config:

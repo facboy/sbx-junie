@@ -427,5 +427,26 @@ class AntigravityUnifiedOAuthTest(unittest.TestCase):
             self.assertFalse(session_marker.exists())
 
 
+class KitRootlessDockerTest(unittest.TestCase):
+    """`kit/` runs rootless Docker without `sudo`, `docker` group, or `privileged@1`."""
+
+    def test_kit_yaml_omits_dockerd_and_privileged(self):
+        kit_yaml = (ROOT / "kit" / "kit.yaml").read_text()
+        self.assertNotIn("com.docker.sandbox/dockerd@1", kit_yaml)
+        self.assertNotIn("com.docker.sandbox/privileged@1", kit_yaml)
+
+    def test_kit_dockerfile_strips_vm_root_and_sets_rootless_docker(self):
+        dockerfile = (ROOT / "kit" / "kit.dockerfile").read_text()
+        self.assertIn("docker-ce-rootless-extras", dockerfile)
+        self.assertIn("slirp4netns", dockerfile)
+        self.assertIn("uidmap", dockerfile)
+        self.assertIn("rm -f /etc/sudoers.d/agent", dockerfile)
+        self.assertIn("gpasswd -d agent sudo", dockerfile)
+        self.assertIn("gpasswd -d agent docker", dockerfile)
+        self.assertIn("DOCKER_HOST=", dockerfile)
+        self.assertIn("/usr/local/bin/start-rootless-docker", dockerfile)
+        self.assertNotIn("com.docker.sandboxes.start-docker", dockerfile)
+
+
 if __name__ == "__main__":
     unittest.main()

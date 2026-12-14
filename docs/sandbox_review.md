@@ -588,12 +588,9 @@ other than `chunked`, and callers use an exact `is_chunked` check.
 `root_project`, `approved`, and `private`, then printed `path` rather than `landed`. It now prints
 `landed` so `sbx` mounts the exact canonical path that was validated.
 
-### 24. Host IDE instance directory exposes other open project paths — open
+### 24. Host IDE instance directory exposes other open project paths — fixed
 
-`agent-sbx.sh` mounts `${HOME}/.junie/instances:ro` whole into both `junie` and `antigravity`
-sandboxes. That exposes instance JSON files for all open JetBrains IDEs on the host (other
-project paths, ports, PIDs, and `rpc_token` for pre-schema-3 plugins, though the IDE's ephemeral
-port is blocked by `network-policy@1`).
+`agent-sbx.sh` no longer mounts `${HOME}/.junie/instances:ro` or sets `JB_IDE_HOST_DIR`. Instance discovery uses relayd protocol v5 (`JUNIE-RELAY 1 instances <secret>`), which returns only instances whose `project_path` is authorized by the sandbox's secret.
 
 ### 25. Host symlink-following in `init_junie_home` and `init_gemini_home` — fixed
 
@@ -629,3 +626,56 @@ or `--flag` tokens without `=` whose next token is absent or starts with `--`.
 pointing outside the project. `unquote_diff_path` also left git octal C-escapes (such as
 `\057etc\057passwd`) undecoded. `patch_paths` now strips trailing `\t...` on unquoted diff
 headers, and `unquote_diff_path` decodes octal C-escapes.
+
+---
+
+## Source review (2026-12-14)
+
+Static review of `bin/jb-ide-relayd`, `win-bridge/main.go`, `agent-sbx.sh`, `setup-agent-sbx.sh`, and the v3 kit/mixin manifests.
+
+### 29. HTTP request smuggling via bare LF (`\n`) in `jb-ide-relayd` — fixed
+
+Critical. `framing_conflict` now requires `\r\n\r\n` termination, rejects bare `\r` or `\n`, validates HTTP start lines and RFC 9110 token header names (blocking whitespace before `:`), and `forward_requests` rejects malformed heads with `400 Bad Request` before reading or forwarding the body.
+
+### 30. Host command execution via allowlisted workspace-executing MCP tools — fixed
+
+Critical. `DEFAULT_ALLOW_TOOLS` is narrowed to the 9 read-only index and metadata tools (`analyze_calls`, `get_project_dependencies`, `get_project_modules`, `get_run_configurations`, `get_symbol_info`, `search_file`, `search_regex`, `search_symbol`, and `search_text`), removing `git_status`, `get_repositories`, `get_changelists`, `create_changelist`, `get_file_problems`, `get_python_environment`, and `open_file_in_editor`. `agent-sbx.sh` also shadows `.idea:ro`, `.git`, `.git/hooks:ro`, and `.git/config:ro` (plus submodule `config`/`hooks`).
+
+### 31. `apply_patch` path gate bypasses — fixed
+
+Critical. `PATCH_FILE_MARKER`, `PATCH_MOVE_MARKER`, `PATCH_GIT_RENAME_MARKER`, and `PATCH_DIFF_MARKER` now consume `[ \t]+` after the header prefix, `PATCH_DIFF_MARKER` no longer strips `a/`/`b/` before `unquote_diff_path(..., strip_ab=True)`, `diff --git` headers are parsed too, and `refused_patch` fails closed when `patch_paths` returns an empty list.
+
+### 32. Symlink TOCTOU in `escapes` remains open for host file I/O tools — fixed
+
+Critical. `read_file`, `create_new_file`, `apply_patch`, `list_directory_tree`, `*_notebook*`, and `rename_refactoring` are removed from `DEFAULT_ALLOW_TOOLS`.
+
+### 33. Nested `execute_tool` invocation not checked recursively — fixed
+
+High. `execute_tool` is removed from `DEFAULT_ALLOW_TOOLS`, and `refused_tool` explicitly rejects `words[0] == DISPATCHER_TOOL` if `execute_tool` is re-enabled via config.
+
+### 34. JSON duplicate-key differential and unfiltered non-`tools/call` MCP methods — fixed
+
+High. `read_message` rejects duplicate JSON keys via `object_pairs_hook`, `forward_requests` re-serializes validated JSON bodies before forwarding, and `refused_reply` restricts MCP requests to `DEFAULT_ALLOW_MCP_METHODS`.
+
+### 35. Host browser (`BROWSER=xdg-open`) and clipboard (`clipboard.textCopy`) bridges — open
+
+Medium. `antigravity-mixin/antigravity-mixin.dockerfile` sets `BROWSER=xdg-open` and `setup-agent-sbx.sh` enables `clipboard.textCopy` unless `AGENT_SBX_NO_CLIPBOARD=1`. Where `sbx` shims `xdg-open` to the host browser, sandbox processes can open arbitrary host URLs, exfiltrating data in query strings outside `network-policy@1` or invoking host URI handlers.
+
+### 36. Optional `com.docker.sandbox/privileged@1` capability in `kit/kit.yaml` — fixed
+
+Medium. `kit/kit.yaml` drops `com.docker.sandbox/dockerd@1` and `com.docker.sandbox/privileged@1`, and `kit/kit.dockerfile` strips `/etc/sudoers.d/agent` and `agent`'s `sudo`/`docker` group memberships while installing rootless Docker.
+
+### Remediation decisions
+
+1. **`DEFAULT_ALLOW_TOOLS` narrowing (`bin/jb-ide-relayd`):**
+   - **Remove:** `read_file`, `create_new_file`, `apply_patch`, `list_directory_tree`, `create_notebook`, `edit_notebook`, `read_notebook`, `read_notebook_cell`, `get_notebook_state`, `git_status`, `get_repositories`, `get_changelists`, `create_changelist`, `get_python_environment`, `get_file_problems`, `open_file_in_editor`, `rename_refactoring`, and `execute_tool`. `rename_refactoring` allows deterministic cross-file host writes through workspace symlinks not named in `pathInProject`, and `get_file_problems` is not worth the host-linter RCE exposure.
+   - **Retain (read-only IDE index/metadata):** `get_symbol_info`, `analyze_calls`, `search_symbol`, `get_project_modules`, `get_project_dependencies`, `get_run_configurations`, `search_file`, `search_text`, and `search_regex`.
+2. **Relay parser and protocol hardening (`bin/jb-ide-relayd`):**
+   - Fix #29: reject bare `\n`, bare `\r`, and whitespace before `:` in HTTP headers; validate HTTP/1.1 request lines.
+   - Fix #31: strip or reject leading whitespace in `apply_patch` markers, fail closed on empty `patch_paths`, and remove the duplicate `a/`/`b/` strip (for operators who re-enable `apply_patch`).
+   - Fix #33: reject recursive `execute_tool` dispatch (for operators who re-enable `execute_tool`).
+   - Fix #34: reject duplicate JSON keys, re-serialize validated JSON bodies before forwarding, and allowlist MCP JSON-RPC methods (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`).
+3. **Workspace, privilege, and mount hardening (`kit/`, `agent-sbx.sh`):**
+   - **Rootless Docker and privilege removal (`kit/kit.yaml`, `kit/kit.dockerfile`):** Drop `com.docker.sandbox/dockerd@1`, `com.docker.sandbox/privileged@1` (closes #36), `LABEL com.docker.sandboxes.start-docker`, `/etc/sudoers.d/agent`, and `agent`'s `sudo` and `docker` group memberships. Keep `docker/sandbox-templates:shell-docker` as the base for `docker-ce` and its apt repository, install `docker-ce-rootless-extras`, `uidmap`, `slirp4netns`, and `fuse-overlayfs`, and run rootless `dockerd` as `agent` (for Testcontainers via `DOCKER_HOST`). Verified in `sbx` that unprivileged user namespaces (`unshare -r`) and `/dev/fuse` (`agent:agent`) work out of the box.
+   - **Nested workspace `:ro` mounts (`agent-sbx.sh`):** With `sudo` and rootful `docker` removed inside the VM, nothing in the sandbox holds `CAP_SYS_ADMIN` in the initial mount namespace, so nested `:ro` mounts hold as a kernel boundary without host `sudo`. Shadow `.idea:ro`, `.git` (RW mount point so `mv .git` returns `EBUSY`), `.git/hooks:ro`, and `.git/config:ro` (plus submodule `config`/`hooks` when present). Verified on `sbx` (`virtiofs` enforces `EROFS`/`EBUSY` on all four while `git commit` succeeds).
+   - Fix #24: drop the `${HOME}/.junie/instances:ro` mount in `agent-sbx.sh` and rely on relayd protocol v5 (`JUNIE-RELAY 1 instances <secret>`).

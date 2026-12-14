@@ -6,7 +6,7 @@ Uses your host `junie` or Google Antigravity (`agy`) install without baking agen
 
 The repository is split into four v3 kits:
 
-- [`kit/`](kit/README.md) (`kind: workload`) — the shared Playwright-enabled base workload built from [`kit/kit.dockerfile`](kit/kit.dockerfile) on top of `docker/sandbox-templates:shell-docker`, carrying browser system libraries, `fonts-dejavu-core`, an in-sandbox Docker engine (`dockerd@1`), and `/usr/local/bin/sbx-entrypoint`.
+- [`kit/`](kit/README.md) (`kind: workload`) — the shared Playwright-enabled base workload built from [`kit/kit.dockerfile`](kit/kit.dockerfile) on top of `docker/sandbox-templates:shell-docker`, carrying browser system libraries, `fonts-dejavu-core`, rootless Docker (for Testcontainers), and `/usr/local/bin/sbx-entrypoint`.
 - [`common-mixin/`](common-mixin/README.md) (`kind: mixin`) — stages the shared helper scripts (`agent-init.sh`, `jb-ide-relay.sh`, `jb-ide-relay-endpoint.py`) under `/usr/local/share/agent-sbx/`.
 - [`junie-mixin/`](junie-mixin/README.md) (`kind: mixin`) — overlays `JUNIE_SKIP_UPDATE_CHECK=1`, Junie credentials/network policy, IDE relay hooks, and the Junie PTY input-sequence filter onto `kit/` (with `common-mixin/`) or any other v3 base workload.
 - [`antigravity-mixin/`](antigravity-mixin/README.md) (`kind: mixin`) — overlays `AGY_CLI_DISABLE_AUTO_UPDATE=1`, `BROWSER=xdg-open`, Google/Antigravity credentials/network policy, Gemini/MCP gateway hooks, and the IDE MCP relay onto `kit/` (with `common-mixin/`) or any other v3 base workload.
@@ -118,8 +118,7 @@ digest of its path name the per-project state directory.
 
 The host paths it passes:
 
-- `~/.junie/instances` read-only, which is what tells the sandbox which projects the host has open
-  ([Connecting to an IDE on the host](#connecting-to-an-ide-on-the-host)),
+- `.idea:ro`, `.git`, `.git/hooks:ro`, and `.git/config:ro` (when present) so the sandbox cannot modify IDE or git control files, while `git commit` continues to work,
 - the read-only view of `~/.junie` (and `~/.gemini` for Antigravity, when present),
 - `~/.local/share/junie` (for Junie) and `~/.local/bin`, where the host's CLIs live,
 - the host's uv and pnpm trees, read-only, and a writable overlay over each cache

@@ -4,7 +4,7 @@ A Sandbox Kit v3 (`schemaVersion: "3"`, `kind: workload`) base environment for h
 
 Rather than baking an agent binary into the image, this workload provides the shared runtime environment:
 
-- `docker/sandbox-templates:shell-docker` (standard sandbox toolchain plus an in-sandbox Docker engine via `com.docker.sandbox/dockerd@1` and `com.docker.sandboxes.start-docker="true"`).
+- `docker/sandbox-templates:shell-docker` (standard sandbox toolchain, with `sudo` and the `docker` group stripped and rootless Docker enabled for Testcontainers).
 - System libraries and DRI drivers required by host-mounted Playwright browsers (`chromium`, `firefox`, `webkit`) plus `fonts-dejavu-core` for terminal UI rendering ([`kit.dockerfile`](kit.dockerfile)).
 - `LANG=C.UTF-8`, `LC_ALL=C.UTF-8`, and `PATH="/home/agent/.local/bin:${PATH}"`.
 - `/usr/local/bin/sbx-entrypoint`, which dispatches on `SBX_AGENT` (`junie`, `antigravity`/`agy`, or `bash`/`sh`) or falls back to whichever host CLI `agent-init.sh` linked.
@@ -276,8 +276,7 @@ stop runtime self-update checks.
 
 In Sandbox Kit v3, a `kind: workload` kit's layers *are* the sandbox's root filesystem, and
 each `kind: mixin` overlays its scripts and `ENV` on top. [`kit.dockerfile`](kit.dockerfile)
-builds on `docker/sandbox-templates:shell-docker` (Docker Engine via `dockerd@1` /
-`com.docker.sandboxes.start-docker="true"`), installs Playwright's browser shared libraries
+builds on `docker/sandbox-templates:shell-docker` (rootless Docker without `sudo`, `docker` group, or `privileged@1`), installs Playwright's browser shared libraries
 and `fonts-dejavu-core`, and sets `/usr/local/bin/sbx-entrypoint` so the same base workload
 can boot `junie`, `agy --dangerously-skip-permissions`, or `bash -l` depending on `SBX_AGENT`
 and which host CLI is linked.

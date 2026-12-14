@@ -47,7 +47,14 @@ RUN export DEBIAN_FRONTEND=noninteractive \
  && apt-get update \
  && npm install -g "playwright@${PLAYWRIGHT_VERSION}" \
  && npx playwright install-deps chromium firefox webkit \
- && apt-get install -y --no-install-recommends fonts-dejavu-core python3-yaml shellcheck \
+ && apt-get install -y --no-install-recommends \
+      docker-ce-rootless-extras \
+      fonts-dejavu-core \
+      fuse-overlayfs \
+      python3-yaml \
+      shellcheck \
+      slirp4netns \
+      uidmap \
  && npm uninstall -g playwright \
  && npm cache clean --force \
  && rm -rf /var/lib/apt/lists/*
@@ -77,10 +84,27 @@ RUN : "${APT_UPGRADE_STAMP}" \
  && apt-get upgrade -y --no-install-recommends -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
  && rm -rf /var/lib/apt/lists/*
 
+# Strip VM-root grants (`sudo` and rootful `docker` group) so nested `:ro`
+# workspace mounts hold inside the sandbox; Testcontainers uses rootless Docker.
+RUN rm -f /etc/sudoers.d/agent \
+ && gpasswd -d agent sudo || true \
+ && gpasswd -d agent docker || true
+
+RUN cat <<'EOF' > /usr/local/bin/start-rootless-docker && chmod 0755 /usr/local/bin/start-rootless-docker
+#!/bin/sh
+runtime_dir="${XDG_RUNTIME_DIR:-/tmp/agent-runtime}"
+export XDG_RUNTIME_DIR="${runtime_dir}"
+mkdir -p -m 0700 "${runtime_dir}"
+if [ ! -S "${runtime_dir}/docker.sock" ] && command -v dockerd-rootless.sh >/dev/null 2>&1; then
+	setsid -f dockerd-rootless.sh >"${runtime_dir}/dockerd.log" 2>&1
+fi
+EOF
+
 # Dispatcher entrypoint for host-mounted agent mixins: selects SBX_AGENT if set,
 # otherwise falls back to whichever host CLI agent-init.sh linked, or a login bash.
 RUN cat <<'EOF' > /usr/local/bin/sbx-entrypoint && chmod 0755 /usr/local/bin/sbx-entrypoint
 #!/bin/sh
+/usr/local/bin/start-rootless-docker
 if [ -n "${SBX_AGENT:-}" ]; then
 	agent="${SBX_AGENT}"
 elif [ -x /home/agent/.local/bin/junie ]; then
@@ -103,7 +127,9 @@ EOF
 # character, which is the TUI's borders and any accented text.
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
-    PATH="/home/agent/.local/bin:${PATH}"
+    PATH="/home/agent/.local/bin:${PATH}" \
+    XDG_RUNTIME_DIR="/tmp/agent-runtime" \
+    DOCKER_HOST="unix:///tmp/agent-runtime/docker.sock"
 
 # Back to the base's own user: `USER root` above would otherwise be the last word,
 # and the spec's entrypoint runs as whoever this names.
@@ -112,9 +138,6 @@ USER agent
 # Overrides the base's inherited flavor -- left alone it would report
 # "shell-docker" rather than this kit.
 LABEL com.docker.sandboxes.flavor="agent-sbx"
-
-# Transition label for runtimes predating com.docker.sandbox/dockerd@1.
-LABEL com.docker.sandboxes.start-docker="true"
 
 # Nothing in sbx reads this; records what the floating base resolved to at build
 # time, which is the one place the produced image says what it was built on.
