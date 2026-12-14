@@ -632,6 +632,33 @@ add_gemini_ro_mounts() {
 	done
 }
 
+add_workspace_protection_mounts() {
+	if [[ -d "${PWD}/.idea" && ! -L "${PWD}/.idea" ]]; then
+		MOUNTS+=("${PWD}/.idea:ro")
+	fi
+	if [[ -d "${PWD}/.git" && ! -L "${PWD}/.git" ]]; then
+		MOUNTS+=("${PWD}/.git")
+		if [[ -d "${PWD}/.git/hooks" && ! -L "${PWD}/.git/hooks" ]]; then
+			MOUNTS+=("${PWD}/.git/hooks:ro")
+		fi
+		if [[ -f "${PWD}/.git/config" && ! -L "${PWD}/.git/config" ]]; then
+			MOUNTS+=("${PWD}/.git/config:ro")
+		fi
+		if [[ -d "${PWD}/.git/modules" && ! -L "${PWD}/.git/modules" ]]; then
+			local mod_cfg mod_dir
+			while IFS= read -r -d '' mod_cfg; do
+				mod_dir="${mod_cfg%/config}"
+				[[ -L "${mod_dir}" || -L "${mod_cfg}" ]] && continue
+				MOUNTS+=("${mod_dir}")
+				if [[ -d "${mod_dir}/hooks" && ! -L "${mod_dir}/hooks" ]]; then
+					MOUNTS+=("${mod_dir}/hooks:ro")
+				fi
+				MOUNTS+=("${mod_cfg}:ro")
+			done < <(find "${PWD}/.git/modules" -name config -type f -print0 2>/dev/null)
+		fi
+	fi
+}
+
 if [[ "${AGENT}" == "junie" ]]; then
 	MOUNTS=(
 		.
@@ -639,7 +666,6 @@ if [[ "${AGENT}" == "junie" ]]; then
 		"${JUNIE_SHARE}:ro"
 		"${HOME}/.local/bin:ro"
 	)
-	add_mount "${HOME}/.junie/instances" ":ro"
 	add_junie_ro_mounts
 	for session in "${DOT_JUNIE_RO}"/sessions/session-*; do
 		[[ -e "${session}" ]] || continue
@@ -655,7 +681,6 @@ else
 		.
 		"${GEMINI_HOME}"
 	)
-	add_mount "${HOME}/.junie/instances" ":ro"
 	if [[ -n "$(ls -A "${DOT_JUNIE_RO}" 2> /dev/null)" ]]; then
 		add_junie_ro_mounts
 	fi
@@ -664,6 +689,8 @@ else
 	fi
 	MOUNTS+=("${HOME}/.local/bin:ro")
 fi
+
+add_workspace_protection_mounts
 
 if [[ "${UV_ON}" == 1 ]]; then
 	add_mount "${USER_UV}" ":ro"
@@ -689,7 +716,6 @@ fi
 ENVS=(
 	--env "USER_HOME=${HOME}"
 	--env "JB_IDE_RELAY_SECRET=${RELAY_SECRET}"
-	--env "JB_IDE_HOST_DIR=${HOME}/.junie/instances"
 	--env "JB_IDE_PROJECT=${PWD}"
 	--env "AGENT_SBX_UV=${UV_ON}"
 	--env "AGENT_SBX_PNPM=${PNPM_ON}"

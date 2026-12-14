@@ -724,3 +724,38 @@ class AgentAndBaseKitTest(unittest.TestCase):
         self.assertTrue(cli_dir.is_dir())
         self.assertTrue((host_target / "antigravity-oauth-token").exists())
         self.assertFalse((host_target / "settings.json").exists())
+
+    def test_host_junie_instances_is_never_mounted(self):
+        instances = self.home / ".junie" / "instances"
+        instances.mkdir(parents=True)
+        (instances / "other.json").write_text('{"project_path": "/other", "port": 12345}\n')
+        for agent_args in ([], ["--agent", "agy"]):
+            self.argv.unlink(missing_ok=True)
+            done = self.run_script(agent_args)
+            self.assertEqual(0, done.returncode, done.stderr)
+            args = self.passed_args()
+            self.assertNotIn("%s:ro" % instances, args)
+            self.assertNotIn("JB_IDE_HOST_DIR=%s" % instances, args)
+
+    def test_workspace_idea_and_git_protection_mounts_are_passed(self):
+        (self.project / ".idea").mkdir()
+        (self.project / ".git" / "hooks").mkdir(parents=True)
+        (self.project / ".git" / "config").write_text("[core]\n")
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertIn("%s:ro" % (self.project / ".idea"), args)
+        self.assertIn(str(self.project / ".git"), args)
+        self.assertIn("%s:ro" % (self.project / ".git" / "hooks"), args)
+        self.assertIn("%s:ro" % (self.project / ".git" / "config"), args)
+
+    def test_symlinked_idea_and_git_are_not_mounted_as_protections(self):
+        outside = self.home / "outside-target"
+        outside.mkdir()
+        (self.project / ".idea").symlink_to(outside)
+        (self.project / ".git").symlink_to(outside)
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertNotIn("%s:ro" % (self.project / ".idea"), args)
+        self.assertNotIn(str(self.project / ".git"), args)
