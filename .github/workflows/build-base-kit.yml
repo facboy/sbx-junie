@@ -136,36 +136,41 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and verify (linux/amd64)
+      - name: Build and populate cache (linux/amd64)
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          context: kit
+          file: kit/kit.yaml
+          platforms: linux/amd64
+          pull: true
+          no-cache: ${{ needs.check.outputs.no_cache == 'true' }}
+          build-args: |
+            BASE_IMAGE_DIGEST=${{ needs.check.outputs.base_digest }}
+            APT_UPGRADE_STAMP=${{ needs.check.outputs.apt_upgrade_stamp }}
+          cache-from: ${{ needs.check.outputs.no_cache == 'true' && '' || 'type=gha' }}
+          cache-to: type=gha,mode=max,compression=zstd,compression-level=6
+          outputs: type=cacheonly
+
+      - name: Load image for verification (linux/amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: kit
+          file: kit/kit.yaml
+          platforms: linux/amd64
+          pull: ${{ github.event_name == 'pull_request' }}
+          build-args: |
+            BASE_IMAGE_DIGEST=${{ needs.check.outputs.base_digest }}
+            APT_UPGRADE_STAMP=${{ needs.check.outputs.apt_upgrade_stamp }}
+          cache-from: ${{ github.event_name == 'pull_request' && 'type=gha' || '' }}
+          load: true
+          tags: agent-sbx:verify
+
+      - name: Verify image
         env:
           BASE_DIGEST: ${{ needs.check.outputs.base_digest }}
-          NO_CACHE: ${{ needs.check.outputs.no_cache }}
-          APT_UPGRADE_STAMP: ${{ needs.check.outputs.apt_upgrade_stamp }}
-          IS_PR: ${{ github.event_name == 'pull_request' }}
         run: |
           set -euo pipefail
-          args=(
-            buildx build
-            --platform linux/amd64
-            --pull
-            -f kit/kit.yaml
-            --build-arg "BASE_IMAGE_DIGEST=${BASE_DIGEST}"
-            --build-arg "APT_UPGRADE_STAMP=${APT_UPGRADE_STAMP}"
-            --load
-            -t agent-sbx:verify
-          )
-          if [ "${NO_CACHE}" = "true" ]; then
-            args+=(--no-cache)
-          else
-            args+=(--cache-from type=gha)
-          fi
-          if [ "${IS_PR}" != "true" ]; then
-            args+=(--cache-to type=gha,mode=max,compression=zstd,compression-level=6)
-          fi
-          args+=(kit)
-
-          docker "${args[@]}"
-
           user=$(docker inspect --format '{{ .Config.User }}' agent-sbx:verify)
           [ "${user}" = "agent" ] || { echo "::error::Expected user 'agent', got '${user}'"; exit 1; }
 
@@ -184,29 +189,38 @@ jobs:
           docker run --rm --entrypoint sh agent-sbx:verify -c \
             'test -x /usr/local/bin/sbx-entrypoint && command -v dockerd >/dev/null && command -v docker >/dev/null && command -v actionlint >/dev/null && command -v shellcheck >/dev/null && python3 -c "import yaml"'
 
+      - name: Compute image tags
+        if: github.event_name != 'pull_request'
+        id: meta
+        run: |
+          set -euo pipefail
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agent-sbx" >> "$GITHUB_OUTPUT"
+          echo "dated=$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       - name: Push to GHCR
         if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          context: kit
+          file: kit/kit.yaml
+          platforms: linux/amd64
+          build-args: |
+            BASE_IMAGE_DIGEST=${{ needs.check.outputs.base_digest }}
+            APT_UPGRADE_STAMP=${{ needs.check.outputs.apt_upgrade_stamp }}
+          cache-from: type=gha
+          tags: |
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.dated }}
+          outputs: type=registry,compression=zstd,compression-level=6,oci-mediatypes=true
+
+      - name: Write publish summary
+        if: github.event_name != 'pull_request'
         env:
-          BASE_DIGEST: ${{ needs.check.outputs.base_digest }}
-          APT_UPGRADE_STAMP: ${{ needs.check.outputs.apt_upgrade_stamp }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DATED: ${{ steps.meta.outputs.dated }}
           REASON: ${{ needs.check.outputs.reason }}
         run: |
           set -euo pipefail
-          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
-          IMAGE="ghcr.io/${OWNER}/agent-sbx"
-          DATED="$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
-
-          docker buildx build \
-            --platform linux/amd64 \
-            -f kit/kit.yaml \
-            --build-arg "BASE_IMAGE_DIGEST=${BASE_DIGEST}" \
-            --build-arg "APT_UPGRADE_STAMP=${APT_UPGRADE_STAMP}" \
-            --cache-from type=gha \
-            --output type=registry,compression=zstd,compression-level=6 \
-            -t "${IMAGE}:latest" \
-            -t "${IMAGE}:${DATED}" \
-            kit
-
           {
             echo "### Published base kit"
             echo "- **Reason:** ${REASON}"
