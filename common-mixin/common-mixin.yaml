@@ -1,0 +1,8 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Agent SBX Common (mixin)
+description: Shared host-tool linking and JetBrains IDE relay scripts staged under /usr/local/share/agent-sbx/.
+version: "1.0.0"
+
+provides: ["agent-sbx-common"]

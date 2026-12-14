@@ -10,7 +10,7 @@ import threading
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-KIT_BIN = ROOT / "kit" / "files" / "home" / ".local" / "bin"
+COMMON_BIN = ROOT / "common-mixin" / "files" / "home" / ".local" / "bin"
 
 
 def free_loopback_port():
@@ -24,25 +24,24 @@ def free_loopback_port():
 
 
 class SharedMixinScriptsTest(unittest.TestCase):
-    """Mixin payload scripts stay identical to the canonical copies in `kit/`."""
+    """Shared helper scripts live once in `common-mixin/` and Junie-only scripts in `junie-mixin/`."""
 
-    def test_junie_mixin_scripts_match_kit_bin(self):
+    def test_common_mixin_holds_shared_scripts(self):
+        self.assertEqual(
+            {"agent-init.sh", "jb-ide-relay.sh", "jb-ide-relay-endpoint.py"},
+            {p.name for p in COMMON_BIN.iterdir()},
+        )
+
+    def test_junie_mixin_holds_only_tty_filter_scripts(self):
         mixin_bin = ROOT / "junie-mixin" / "files" / "home" / ".local" / "bin"
-        for name in (
-            "agent-init.sh",
-            "jb-ide-relay.sh",
-            "jb-ide-relay-endpoint.py",
-            "junie-tty-filter.sh",
-            "junie-tty-filter.py",
-        ):
-            with self.subTest(name=name):
-                self.assertEqual((mixin_bin / name).read_bytes(), (KIT_BIN / name).read_bytes())
+        self.assertEqual(
+            {"junie-tty-filter.sh", "junie-tty-filter.py"},
+            {p.name for p in mixin_bin.iterdir()},
+        )
 
-    def test_antigravity_mixin_scripts_match_kit_bin(self):
-        mixin_bin = ROOT / "antigravity-mixin" / "files" / "home" / ".local" / "bin"
-        for name in ("agent-init.sh", "jb-ide-relay.sh", "jb-ide-relay-endpoint.py"):
-            with self.subTest(name=name):
-                self.assertEqual((mixin_bin / name).read_bytes(), (KIT_BIN / name).read_bytes())
+    def test_antigravity_mixin_and_kit_have_no_script_copies(self):
+        self.assertFalse((ROOT / "antigravity-mixin" / "files").exists())
+        self.assertFalse((ROOT / "kit" / "files").exists())
 
 
 class StubRelayDaemon:
@@ -137,14 +136,14 @@ class AntigravityMcpRelaySyncTest(unittest.TestCase):
             "JB_IDE_HOST_DIR": str(self.host_dir),
             "JB_IDE_HOST": "127.0.0.1",
             "JB_IDE_RELAY_PORT": str(self.daemon.port),
-            "JB_IDE_ENDPOINT": str(KIT_BIN / "jb-ide-relay-endpoint.py"),
+            "JB_IDE_ENDPOINT": str(COMMON_BIN / "jb-ide-relay-endpoint.py"),
             "JB_IDE_PROJECT": str(self.project),
             "JB_IDE_PAIR_DIR": str(self.pair_dir),
             "JB_IDE_MCP_CONFIG": str(self.mcp_config),
             "JB_IDE_RELAY_SECRET": "testsecret",
         })
         return subprocess.run(
-            ["sh", str(KIT_BIN / "jb-ide-relay.sh")],
+            ["sh", str(COMMON_BIN / "jb-ide-relay.sh")],
             cwd=self.project,
             env=env,
             capture_output=True,
@@ -291,10 +290,10 @@ class ProtocolV5RelaySyncTest(unittest.TestCase):
                 "JB_IDE_PROJECT": str(project),
                 "JB_IDE_RELAY_SECRET": "a" * 64,
                 "JB_IDE_PAIR_DIR": str(pair_dir),
-                "JB_IDE_ENDPOINT": str(KIT_BIN / "jb-ide-relay-endpoint.py"),
+                "JB_IDE_ENDPOINT": str(COMMON_BIN / "jb-ide-relay-endpoint.py"),
             }
             done = subprocess.run(
-                ["sh", str(KIT_BIN / "jb-ide-relay.sh")],
+                ["sh", str(COMMON_BIN / "jb-ide-relay.sh")],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -383,7 +382,7 @@ class AntigravityUnifiedOAuthTest(unittest.TestCase):
                 "AGENT_SBX_PNPM": "0",
             }
             done = subprocess.run(
-                ["sh", str(KIT_BIN / "agent-init.sh")],
+                ["sh", str(COMMON_BIN / "agent-init.sh")],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -416,7 +415,7 @@ class AntigravityUnifiedOAuthTest(unittest.TestCase):
                 "AGENT_SBX_PNPM": "0",
             }
             done = subprocess.run(
-                ["sh", str(KIT_BIN / "agent-init.sh")],
+                ["sh", str(COMMON_BIN / "agent-init.sh")],
                 env=env,
                 capture_output=True,
                 text=True,

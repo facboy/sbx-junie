@@ -58,6 +58,7 @@ case "${AGENT}" in
 		;;
 esac
 
+SBX_COMMON_MIXIN="${SCRIPT_DIR}/common-mixin"
 SBX_MIXIN="${SCRIPT_DIR}/${AGENT}-mixin"
 
 CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}/agent-sbx"
@@ -737,7 +738,7 @@ else
 	PROVIDER="${AGENT_SBX_PROVIDER-}"
 	MODEL="${AGENT_SBX_MODEL-}"
 fi
-RUN_ARGS=(run --name "${SBX_NAME}" --kit "${SBX_MIXIN}")
+RUN_ARGS=(run --name "${SBX_NAME}" --kit "${SBX_COMMON_MIXIN}" --kit "${SBX_MIXIN}")
 if [[ -n "${PROVIDER}" ]]; then
 	RUN_ARGS+=(--provider "${PROVIDER}")
 fi

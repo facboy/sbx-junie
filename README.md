@@ -4,11 +4,12 @@ My fork(ish) of https://github.com/docker/sbx-kits-contrib/tree/main/junie using
 
 Uses your host `junie` or Google Antigravity (`agy`) install without baking agent CLIs into the base image, shares host `uv`/`pnpm`/`fnm`/Playwright caches via overlays, and bridges open JetBrains IDEs (including their built-in MCP server) into the sandbox.
 
-The repository is split into three v3 kits:
+The repository is split into four v3 kits:
 
 - [`kit/`](kit/README.md) (`kind: workload`) — the shared Playwright-enabled base workload built from [`kit/kit.dockerfile`](kit/kit.dockerfile) on top of `docker/sandbox-templates:shell-docker`, carrying browser system libraries, `fonts-dejavu-core`, an in-sandbox Docker engine (`dockerd@1`), and `/usr/local/bin/sbx-entrypoint`.
-- [`junie-mixin/`](junie-mixin/README.md) (`kind: mixin`) — overlays the helper scripts, `JUNIE_SKIP_UPDATE_CHECK=1`, Junie credentials/network policy, IDE relay hooks, and the Junie PTY input-sequence filter onto `kit/` or any other v3 base workload.
-- [`antigravity-mixin/`](antigravity-mixin/README.md) (`kind: mixin`) — overlays the helper scripts, `AGY_CLI_DISABLE_AUTO_UPDATE=1`, `BROWSER=xdg-open`, Google/Antigravity credentials/network policy, Gemini/MCP gateway hooks, and the IDE MCP relay onto `kit/` or any other v3 base workload.
+- [`common-mixin/`](common-mixin/README.md) (`kind: mixin`) — stages the shared helper scripts (`agent-init.sh`, `jb-ide-relay.sh`, `jb-ide-relay-endpoint.py`) under `/usr/local/share/agent-sbx/`.
+- [`junie-mixin/`](junie-mixin/README.md) (`kind: mixin`) — overlays `JUNIE_SKIP_UPDATE_CHECK=1`, Junie credentials/network policy, IDE relay hooks, and the Junie PTY input-sequence filter onto `kit/` (with `common-mixin/`) or any other v3 base workload.
+- [`antigravity-mixin/`](antigravity-mixin/README.md) (`kind: mixin`) — overlays `AGY_CLI_DISABLE_AUTO_UPDATE=1`, `BROWSER=xdg-open`, Google/Antigravity credentials/network policy, Gemini/MCP gateway hooks, and the IDE MCP relay onto `kit/` (with `common-mixin/`) or any other v3 base workload.
 
 ## Prerequisites
 
@@ -69,13 +70,13 @@ via `docker buildx build` into `ghcr.io/facboy/agent-sbx:latest`. `IMAGE=me/juni
 it otherwise, and any argument reaches `docker buildx build` — `./build-image.sh --no-cache` after a
 base bump, or `--build-arg PLAYWRIGHT_VERSION=<release>` to move the pinned release.
 
-`agent-sbx.sh` defaults `--base-kit` to `ghcr.io/facboy/agent-sbx:latest` while keeping the agent
-mixins local (`./junie-mixin`, `./antigravity-mixin`); pass `--base-kit ./kit` to build the base
+`agent-sbx.sh` defaults `--base-kit` to `ghcr.io/facboy/agent-sbx:latest` while keeping the local
+mixins (`./common-mixin` plus `./junie-mixin` or `./antigravity-mixin`); pass `--base-kit ./kit` to build the base
 workload locally from source. GitHub Actions rebuilds and pushes `ghcr.io/facboy/agent-sbx:latest`
 on `kit/` pushes and on daily checks when `docker/sandbox-templates:shell-docker` or `apt` packages
 update, and opens a PR when a new Playwright release is published to npm.
 
-Local `sbx run ./kit --kit ./junie-mixin` builds source-form v3 kits on demand when pointed at
+Local `sbx run ./kit --kit ./common-mixin --kit ./junie-mixin` builds source-form v3 kits on demand when pointed at
 directories, so updating `junie` or `agy` on the host never requires rebuilding the base image.
 
 ## Run
@@ -449,15 +450,20 @@ Go install or `GOTOOLCHAIN=auto`).
 
 The daemon's parsers and allowlist, the byte splice both relay halves carry, the endpoint's
 bind, the terminal filter's splitting, `agent-sbx.sh`'s handling of `mounts` entries, and
-`setup-agent-sbx.sh`'s clipboard step are covered by `tests/`, which needs nothing beyond
-`python3`:
+`setup-agent-sbx.sh`'s clipboard step are covered by `tests/`. Run them in parallel with
+`pytest-xdist`:
+
+```console
+uv run pytest
+```
+
+Without `uv`, `python3` alone runs the same suite serially (`-B` keeps the run from writing
+`tests/__pycache__`; bytecode beside the script files would land in the tree the mixins copy into
+the sandbox):
 
 ```console
 python3 -B -m unittest discover -s tests
 ```
-
-`-B` keeps the run from writing `tests/__pycache__`; the suite loads the scripts as
-files, and bytecode beside them would land in the tree the mixins copy into the sandbox.
 
 The MCP cases drive `splice_mcp` over socket pairs with a fake IDE, so a withheld call is
 shown never to reach it, and the splice cases run the same scenarios over the daemon's copy

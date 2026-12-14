@@ -4,7 +4,7 @@ A Sandbox Kit v3 (`schemaVersion: "3"`, `kind: mixin`) overlay for [Google Antig
 
 ## What it carries
 
-- **Overlay scripts** staged under `/usr/local/share/agent-sbx/` (`agent-init.sh`, `jb-ide-relay.sh`, `jb-ide-relay-endpoint.py`).
+- **Shared helper scripts** (`agent-init.sh`, `jb-ide-relay.sh`, `jb-ide-relay-endpoint.py`) come from [`../common-mixin`](../common-mixin/README.md).
 - **`ENV AGY_CLI_DISABLE_AUTO_UPDATE=1`** and **`ENV BROWSER=xdg-open`** so the host CLI does not self-update inside the sandbox.
 - **Egress policy (`network-policy@1`)** for Google OAuth, Antigravity APIs, `generativelanguage.googleapis.com`, and `localhost:27183` for the host `jb-ide-relayd` daemon.
 - **Optional Gemini credential (`credential@1`)** (`service: google`, `GEMINI_API_KEY`, `proxyManaged: true`).
@@ -31,5 +31,5 @@ Or compose `antigravity-mixin` onto any v3 base workload:
 Or invoke `sbx` directly:
 
 ```console
-sbx run --kit ./antigravity-mixin ./kit .
+sbx run --kit ./common-mixin --kit ./antigravity-mixin ./kit .
 ```

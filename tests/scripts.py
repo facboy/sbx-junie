@@ -3,7 +3,7 @@
 None of the three scripts is importable by name: the daemon has no `.py` suffix, and
 the endpoint and the filter are shipped as files the mixins copy into place. The flag
 below keeps loading them from writing bytecode beside them, which would land in
-`kit/files/home/.local/bin/`. It
+`common-mixin/files/home/.local/bin/` or `junie-mixin/files/home/.local/bin/`. It
 is set too late to keep bytecode out of `tests/` itself, which is why the test command
 runs Python with `-B`.
 """
@@ -15,7 +15,8 @@ import sys
 sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-KIT_BIN = ROOT / "kit" / "files" / "home" / ".local" / "bin"
+COMMON_BIN = ROOT / "common-mixin" / "files" / "home" / ".local" / "bin"
+JUNIE_BIN = ROOT / "junie-mixin" / "files" / "home" / ".local" / "bin"
 
 
 def load(name, path):
@@ -28,5 +29,5 @@ def load(name, path):
 
 
 relayd = load("jb_ide_relayd", ROOT / "bin" / "jb-ide-relayd")
-endpoint = load("jb_ide_relay_endpoint", KIT_BIN / "jb-ide-relay-endpoint.py")
-tty_filter = load("junie_tty_filter", KIT_BIN / "junie-tty-filter.py")
+endpoint = load("jb_ide_relay_endpoint", COMMON_BIN / "jb-ide-relay-endpoint.py")
+tty_filter = load("junie_tty_filter", JUNIE_BIN / "junie-tty-filter.py")
