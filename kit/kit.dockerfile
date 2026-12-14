@@ -92,6 +92,8 @@ RUN rm -f /etc/sudoers.d/agent \
 
 RUN cat <<'EOF' > /usr/local/bin/start-rootless-docker && chmod 0755 /usr/local/bin/start-rootless-docker
 #!/bin/sh
+export HOME="${HOME:-/home/agent}"
+export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
 runtime_dir="${XDG_RUNTIME_DIR:-/tmp/agent-runtime}"
 export XDG_RUNTIME_DIR="${runtime_dir}"
 mkdir -p -m 0700 "${runtime_dir}"

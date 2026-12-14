@@ -434,6 +434,8 @@ class KitRootlessDockerTest(unittest.TestCase):
         kit_yaml = (ROOT / "kit" / "kit.yaml").read_text()
         self.assertNotIn("com.docker.sandbox/dockerd@1", kit_yaml)
         self.assertNotIn("com.docker.sandbox/privileged@1", kit_yaml)
+        self.assertIn("com.docker.sandbox/lifecycle@1", kit_yaml)
+        self.assertIn("/usr/local/bin/start-rootless-docker", kit_yaml)
 
     def test_kit_dockerfile_strips_vm_root_and_sets_rootless_docker(self):
         dockerfile = (ROOT / "kit" / "kit.dockerfile").read_text()
@@ -445,6 +447,7 @@ class KitRootlessDockerTest(unittest.TestCase):
         self.assertIn("gpasswd -d agent docker", dockerfile)
         self.assertIn("DOCKER_HOST=", dockerfile)
         self.assertIn("/usr/local/bin/start-rootless-docker", dockerfile)
+        self.assertIn('HOME="${HOME:-/home/agent}"', dockerfile)
         self.assertNotIn("com.docker.sandboxes.start-docker", dockerfile)
 
 
