@@ -1,4 +1,5 @@
 #!/bin/sh
+umask 022
 
 # The home every link below lands in. `sh` expands `~` from `$HOME`, and a
 # startup command can run without one: the links would then be made in a literal

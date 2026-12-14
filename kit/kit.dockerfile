@@ -106,6 +106,7 @@ EOF
 # otherwise falls back to whichever host CLI agent-init.sh linked, or a login bash.
 RUN cat <<'EOF' > /usr/local/bin/sbx-entrypoint && chmod 0755 /usr/local/bin/sbx-entrypoint
 #!/bin/sh
+umask 022
 /usr/local/bin/start-rootless-docker
 if [ -n "${SBX_AGENT:-}" ]; then
 	agent="${SBX_AGENT}"
@@ -122,6 +123,8 @@ case "${agent}" in
 	*) exec "${agent}" "$@" ;;
 esac
 EOF
+
+RUN printf 'umask 022\n' > /etc/profile.d/00-umask.sh && chmod 0644 /etc/profile.d/00-umask.sh
 
 # The image ships only C, C.utf8 and POSIX, so a host's en_US.UTF-8 name
 # resolves back to ASCII here and only C.UTF-8 is any use. Unset, the JVM

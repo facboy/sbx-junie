@@ -450,6 +450,16 @@ class KitRootlessDockerTest(unittest.TestCase):
         self.assertIn('HOME="${HOME:-/home/agent}"', dockerfile)
         self.assertNotIn("com.docker.sandboxes.start-docker", dockerfile)
 
+    def test_kit_dockerfile_and_agent_init_set_umask(self):
+        dockerfile = (ROOT / "kit" / "kit.dockerfile").read_text()
+        self.assertIn("umask 022", dockerfile)
+        self.assertIn("/etc/profile.d/00-umask.sh", dockerfile)
+
+        agent_init = (
+            ROOT / "common-mixin" / "files" / "home" / ".local" / "bin" / "agent-init.sh"
+        ).read_text()
+        self.assertIn("umask 022", agent_init)
+
 
 if __name__ == "__main__":
     unittest.main()
