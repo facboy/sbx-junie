@@ -657,9 +657,9 @@ High. `execute_tool` is removed from `DEFAULT_ALLOW_TOOLS`, and `refused_tool` e
 
 High. `read_message` rejects duplicate JSON keys via `object_pairs_hook`, `forward_requests` re-serializes validated JSON bodies before forwarding, and `refused_reply` restricts MCP requests to `DEFAULT_ALLOW_MCP_METHODS`.
 
-### 35. Host browser (`BROWSER=xdg-open`) and clipboard (`clipboard.textCopy`) bridges — open
+### 35. Host browser (`BROWSER=xdg-open`) and clipboard (`clipboard.textCopy`) bridges — partially fixed
 
-Medium. `antigravity-mixin/antigravity-mixin.dockerfile` sets `BROWSER=xdg-open` and `setup-agent-sbx.sh` enables `clipboard.textCopy` unless `AGENT_SBX_NO_CLIPBOARD=1`. Where `sbx` shims `xdg-open` to the host browser, sandbox processes can open arbitrary host URLs, exfiltrating data in query strings outside `network-policy@1` or invoking host URI handlers.
+Medium. `BROWSER=xdg-open` is removed from `antigravity-mixin/antigravity-mixin.dockerfile`. `setup-agent-sbx.sh` still enables `clipboard.textCopy` unless `AGENT_SBX_NO_CLIPBOARD=1`, allowing sandbox processes to write to the host clipboard (while clipboard reads remain open via `sbx`).
 
 ### 36. Optional `com.docker.sandbox/privileged@1` capability in `kit/kit.yaml` — fixed
 

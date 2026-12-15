@@ -9,7 +9,7 @@ The repository is split into four v3 kits:
 - [`kit/`](kit/README.md) (`kind: workload`) — the shared Playwright-enabled base workload built from [`kit/kit.dockerfile`](kit/kit.dockerfile) on top of `docker/sandbox-templates:shell-docker`, carrying browser system libraries, `fonts-dejavu-core`, rootless Docker (for Testcontainers), and `/usr/local/bin/sbx-entrypoint`.
 - [`common-mixin/`](common-mixin/README.md) (`kind: mixin`) — stages the shared helper scripts (`agent-init.sh`, `jb-ide-relay.sh`, `jb-ide-relay-endpoint.py`) under `/usr/local/share/agent-sbx/`.
 - [`junie-mixin/`](junie-mixin/README.md) (`kind: mixin`) — overlays `JUNIE_SKIP_UPDATE_CHECK=1`, Junie credentials/network policy, IDE relay hooks, and the Junie PTY input-sequence filter onto `kit/` (with `common-mixin/`) or any other v3 base workload.
-- [`antigravity-mixin/`](antigravity-mixin/README.md) (`kind: mixin`) — overlays `AGY_CLI_DISABLE_AUTO_UPDATE=1`, `BROWSER=xdg-open`, Google/Antigravity credentials/network policy, Gemini/MCP gateway hooks, and the IDE MCP relay onto `kit/` (with `common-mixin/`) or any other v3 base workload.
+- [`antigravity-mixin/`](antigravity-mixin/README.md) (`kind: mixin`) — overlays `AGY_CLI_DISABLE_AUTO_UPDATE=1`, Google/Antigravity credentials/network policy, Gemini/MCP gateway hooks, and the IDE MCP relay onto `kit/` (with `common-mixin/`) or any other v3 base workload.
 
 ## Prerequisites
 
