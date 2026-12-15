@@ -726,6 +726,6 @@ Low. `init_gemini_home` now unlinks symlinks and opens `settings.json` with `os.
 
 Low. Both `bin/jb-ide-relayd` (`MAX_CONNECTIONS = 64`) and `win-bridge/main.go` (`maxConnections = 64`) now cap concurrent connections with a non-blocking semaphore and close excess connections immediately.
 
-### 47. CI/CD workflow permission and pinning hardening — open
+### 47. CI/CD workflow permission and pinning hardening — partially fixed
 
-Low. `build-base-kit.yml` and `build-win-bridge.yml` grant `packages: write` and `contents: write` at the workflow level, pin actions by major tag rather than commit SHA, and `kit/kit.dockerfile` builds from a mutable `FROM ${BASE_IMAGE}` tag.
+Low. `build-base-kit.yml` and `build-win-bridge.yml` now set top-level `permissions: {}` and grant write permissions only on the publishing job, and `build-base-kit.yml` passes `BASE_IMAGE=docker/sandbox-templates:shell-docker@${base_digest}` to pin the resolved digest. Third-party actions remain pinned to major version tags managed by Dependabot.

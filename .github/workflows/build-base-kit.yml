@@ -25,14 +25,15 @@ concurrency:
   group: build-base-kit-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
     outputs:
       base_digest: ${{ steps.digest.outputs.digest }}
       should_build: ${{ steps.decide.outputs.should_build }}
@@ -125,6 +126,9 @@ jobs:
     if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
 
@@ -157,6 +161,7 @@ jobs:
           pull: true
           no-cache: ${{ needs.check.outputs.no_cache == 'true' }}
           build-args: |
+            BASE_IMAGE=docker/sandbox-templates:shell-docker@${{ needs.check.outputs.base_digest }}
             BASE_IMAGE_DIGEST=${{ needs.check.outputs.base_digest }}
             APT_UPGRADE_STAMP=${{ needs.check.outputs.apt_upgrade_stamp }}
           cache-from: ${{ needs.check.outputs.no_cache == 'true' && '' || 'type=gha' }}
@@ -182,6 +187,7 @@ jobs:
           platforms: linux/amd64
           pull: true
           build-args: |
+            BASE_IMAGE=docker/sandbox-templates:shell-docker@${{ needs.check.outputs.base_digest }}
             BASE_IMAGE_DIGEST=${{ needs.check.outputs.base_digest }}
             APT_UPGRADE_STAMP=${{ needs.check.outputs.apt_upgrade_stamp }}
           cache-from: type=gha
