@@ -679,3 +679,53 @@ Medium. `kit/kit.yaml` drops `com.docker.sandbox/dockerd@1` and `com.docker.sand
    - **Rootless Docker and privilege removal (`kit/kit.yaml`, `kit/kit.dockerfile`):** Drop `com.docker.sandbox/dockerd@1`, `com.docker.sandbox/privileged@1` (closes #36), `LABEL com.docker.sandboxes.start-docker`, `/etc/sudoers.d/agent`, and `agent`'s `sudo` and `docker` group memberships. Keep `docker/sandbox-templates:shell-docker` as the base for `docker-ce` and its apt repository, install `docker-ce-rootless-extras`, `uidmap`, `slirp4netns`, and `fuse-overlayfs`, and run rootless `dockerd` as `agent` (for Testcontainers via `DOCKER_HOST`). Verified in `sbx` that unprivileged user namespaces (`unshare -r`) and `/dev/fuse` (`agent:agent`) work out of the box.
    - **Nested workspace `:ro` mounts (`agent-sbx.sh`):** With `sudo` and rootful `docker` removed inside the VM, nothing in the sandbox holds `CAP_SYS_ADMIN` in the initial mount namespace, so nested `:ro` mounts hold as a kernel boundary without host `sudo`. Shadow `.idea:ro`, `.git` (RW mount point so `mv .git` returns `EBUSY`), `.git/hooks:ro`, and `.git/config:ro` (plus submodule `config`/`hooks` when present). Verified on `sbx` (`virtiofs` enforces `EROFS`/`EBUSY` on all four while `git commit` succeeds).
    - Fix #24: drop the `${HOME}/.junie/instances:ro` mount in `agent-sbx.sh` and rely on relayd protocol v5 (`JUNIE-RELAY 1 instances <secret>`).
+
+---
+
+## Source review (2026-12-16)
+
+Static review of `agent-sbx.sh`, `bin/jb-ide-relayd`, `win-bridge/main.go`, `kit/`, `antigravity-mixin/`, and `.github/workflows/`.
+
+### 37. Arbitrary host directory RW mount via `.git` worktree `commondir` — open
+
+High. `add_workspace_protection_mounts` in `agent-sbx.sh` mounts `gitdir` and `commondir` read-write without checking `mount-approvals`, without mounting `gitdir/commondir:ro`, and without validating that `commondir` is a real git directory owning `gitdir`. An agent in an existing worktree can overwrite `gitdir/commondir` (or create `.git`, `.fakegit/HEAD`, and `.fakegit/commondir` in a non-git workspace) to mount arbitrary host directories (such as `~/.ssh`) read-write on the next run.
+
+### 38. Workspace `:ro` protection bypass via `.sbx/config.toml` `mounts` — open
+
+High. `read_config_file` auto-approves any `mounts` entry under `root_project`, and `CUSTOM_MOUNTS` is appended to `MOUNTS` after `add_workspace_protection_mounts`. An agent can add `mounts = [".git/hooks", ".git/config", ".idea"]` to `.sbx/config.toml` to shadow the `:ro` protection mounts read-write on the next run.
+
+### 39. Mount approval `:ro` to RW privilege escalation — open
+
+High. `mount-approvals/<hash>.json` records only the canonical path (`landed`) without its access mode (`:ro` vs RW). After an operator approves `~/datasets:ro`, the agent can drop `:ro` in `.sbx/config.toml` and receive a read-write mount on the next run without re-approval.
+
+### 40. Unvalidated HTTP method and URI path in `jb-ide-relayd` — open
+
+High. `framing_conflict` and `forward_requests` in `bin/jb-ide-relayd` do not restrict HTTP methods or request target paths. Any bodyless request (such as `GET` or `DELETE` to arbitrary paths) skips JSON-RPC filtering and is forwarded to the host IDE HTTP server with `auth` injected.
+
+### 41. Host file disclosure via workspace symlinks in allowlisted search MCP tools — open
+
+Medium. `DEFAULT_ALLOW_TOOLS` retains `search_text`, `search_regex`, `search_file`, `search_symbol`, and `get_run_configurations`. Calling search tools with `paths` omitted or `["."]` passes `refused_path`, while the host IDE may follow symlinks planted in the writable workspace during indexing or searching; `get_run_configurations` can also expose environment secrets in IDE run configs. Operators needing strict host-read isolation can narrow `allow_tools` in `relayd.toml`.
+
+### 42. Incomplete `private` blocklist in `agent-sbx.sh` — open
+
+Medium. `private` and `touches_private` block only `relay-secrets` and `mount-approvals`, leaving `win-bridge.secret`, `relayd.toml`, and `sbx-state` (other projects' state) unblocked if targeted directly.
+
+### 43. Absent `.git/hooks`, `.idea`, and `config.worktree` can be created by the sandbox — open
+
+Medium. Protection mounts are added only when those paths already exist on the host; when absent, the sandbox can create them inside the writable workspace or `gitdir`.
+
+### 44. Broad `~/.local/bin:ro` mount and OAuth `resourceHosts` scope — open
+
+Medium. `agent-sbx.sh` mounts all of `~/.local/bin:ro` instead of only the needed binaries (`junie`, `agy`, `uv`, `uvx`). `antigravity-mixin/antigravity-mixin.yaml` also includes `www.googleapis.com` in OAuth `resourceHosts`, bounded by the OAuth token's scopes.
+
+### 45. Symlink TOCTOU in `init_gemini_home` (`settings.json`) — open
+
+Low. `init_gemini_home` uses `rm -f`, `cp`, and `chmod u+w` instead of `O_NOFOLLOW`.
+
+### 46. Unbounded connection concurrency in `jb-ide-relayd` and `win-bridge` — open
+
+Low. Both loopback daemons spawn an unbounded thread or goroutine per accepted connection.
+
+### 47. CI/CD workflow permission and pinning hardening — open
+
+Low. `build-base-kit.yml` and `build-win-bridge.yml` grant `packages: write` and `contents: write` at the workflow level, pin actions by major tag rather than commit SHA, and `kit/kit.dockerfile` builds from a mutable `FROM ${BASE_IMAGE}` tag.
