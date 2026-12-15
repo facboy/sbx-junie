@@ -190,9 +190,17 @@ read_config_file() {
 		# the approvals here are what let a mount through, so neither is ever
 		# mountable -- nor is any directory that holds one. No approval lifts
 		# that, which is what stops `/` from reading as harmless.
+		config_home_real = os.path.realpath(sys.argv[3])
 		secrets = os.path.realpath(os.path.join(sys.argv[3], "relay-secrets"))
 		private = (("the relay secrets", secrets),
-		           ("the mount approvals", approvals_dir))
+		           ("the mount approvals", approvals_dir),
+		           ("the sandbox configuration directory", config_home_real))
+		protected_workspace = (
+		    os.path.join(root_project, ".git"),
+		    os.path.join(root_project, ".idea"),
+		    os.path.realpath(os.path.join(root_project, ".git")),
+		    os.path.realpath(os.path.join(root_project, ".idea")),
+		)
 
 		def under(parent, child):
 		    """`child` is `parent`, or sits beneath it."""
@@ -208,17 +216,26 @@ read_config_file() {
 		except (OSError, ValueError):
 		    approved = []
 
-		def record(path):
-		    """Add `path` to this project's recorded approvals."""
+		def is_approved(path, mode_suffix):
+		    """Return whether `path` is approved for `mode_suffix` (``""`` or ``":ro"``)."""
+		    if path in approved:
+		        return True
+		    return mode_suffix == ":ro" and (path + ":ro") in approved
+
+		def record(path, mode_suffix):
+		    """Add `path` (with optional `:ro` suffix) to this project's recorded approvals."""
 		    os.makedirs(approvals_dir, mode=0o700, exist_ok=True)
 		    os.chmod(approvals_dir, 0o700)
+		    updated = [item for item in approved if mode_suffix or item != path + ":ro"]
+		    updated.append(path + mode_suffix)
 		    fd = os.open(approvals_path,
 		                 os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 		    with os.fdopen(fd, "w") as handle:
 		        json.dump({"project_path": sys.argv[2],
-		                   "mounts": sorted(set(approved + [path]))}, handle)
+		                   "mounts": sorted(set(updated))}, handle)
 		    os.chmod(approvals_path, 0o600)
-		    sys.stderr.write("agent-sbx: approved %s for this project\n" % path)
+		    mode_label = "read-only" if mode_suffix == ":ro" else "read-write"
+		    sys.stderr.write("agent-sbx: approved %s (%s) for this project\n" % (path, mode_label))
 
 		granted = [real(entry) for entry in
 		           os.environ.get("AGENT_SBX_APPROVE_MOUNTS", "").split(os.pathsep)
@@ -269,17 +286,25 @@ read_config_file() {
 		                "never mounted, with or without an approval\n"
 		                % (sys.argv[1], entry, label))
 		            raise SystemExit(1)
+		    if landed == root_project or any(under(p, landed) for p in protected_workspace):
+		        sys.stderr.write(
+		            "agent-sbx: %s: mounts names %r, which touches a protected workspace path\n"
+		            % (sys.argv[1], entry))
+		        raise SystemExit(1)
 		    if not under(root_project, landed):
-		        if landed in granted and landed not in approved:
-		            record(landed)
-		            approved.append(landed)
-		        if landed not in approved:
+		        if landed in granted and not is_approved(landed, ro):
+		            record(landed, ro)
+		            if not ro:
+		                approved = [item for item in approved if item != landed + ":ro"]
+		            approved.append(landed + ro)
+		        if not is_approved(landed, ro):
+		            mode_label = "read-only" if ro == ":ro" else "read-write"
 		            sys.stderr.write(
 		                "agent-sbx: %s: mounts names %r, which is outside the project "
-		                "and not approved for it.\n"
+		                "and not approved (%s) for it.\n"
 		                "  Approve it once for this project with:\n"
 		                "    AGENT_SBX_APPROVE_MOUNTS=%s agent-sbx.sh\n"
-		                % (sys.argv[1], entry, landed))
+		                % (sys.argv[1], entry, mode_label, landed))
 		            raise SystemExit(1)
 		    print("mount=%s%s" % (landed, ro))
 	PY
@@ -638,6 +663,9 @@ add_workspace_protection_mounts() {
 	fi
 	if [[ -d "${PWD}/.git" && ! -L "${PWD}/.git" ]]; then
 		MOUNTS+=("${PWD}/.git")
+		if [[ ! -e "${PWD}/.git/hooks" && ! -L "${PWD}/.git/hooks" ]]; then
+			mkdir -p "${PWD}/.git/hooks"
+		fi
 		if [[ -d "${PWD}/.git/hooks" && ! -L "${PWD}/.git/hooks" ]]; then
 			MOUNTS+=("${PWD}/.git/hooks:ro")
 		fi
@@ -650,6 +678,9 @@ add_workspace_protection_mounts() {
 				mod_dir="${mod_cfg%/config}"
 				[[ -L "${mod_dir}" || -L "${mod_cfg}" ]] && continue
 				MOUNTS+=("${mod_dir}")
+				if [[ ! -e "${mod_dir}/hooks" && ! -L "${mod_dir}/hooks" ]]; then
+					mkdir -p "${mod_dir}/hooks"
+				fi
 				if [[ -d "${mod_dir}/hooks" && ! -L "${mod_dir}/hooks" ]]; then
 					MOUNTS+=("${mod_dir}/hooks:ro")
 				fi
@@ -685,11 +716,27 @@ add_workspace_protection_mounts() {
 			    raise SystemExit(0)
 
 			def touches_private(path):
-			    for sub in ("relay-secrets", "mount-approvals"):
-			        kept = os.path.realpath(os.path.join(config_home, sub))
-			        if path == kept or path.startswith(kept + os.sep) or kept.startswith(path + os.sep):
-			            return True
-			    return False
+			    kept = os.path.realpath(config_home)
+			    return path == kept or path.startswith(kept + os.sep) or kept.startswith(path + os.sep)
+
+			proj_real = os.path.realpath(proj)
+			dot_git_real = os.path.realpath(dot_git)
+			gitdir_backref = os.path.join(gitdir, "gitdir")
+			if not (gitdir == proj_real or gitdir.startswith(proj_real + os.sep)):
+			    if not os.path.isfile(gitdir_backref) or os.path.islink(gitdir_backref):
+			        raise SystemExit(0)
+			    try:
+			        with open(gitdir_backref, encoding="utf-8", errors="replace") as handle:
+			            backref_raw = handle.read().strip()
+			    except OSError:
+			        raise SystemExit(0)
+			    if not backref_raw:
+			        raise SystemExit(0)
+			    backref = os.path.realpath(
+			        backref_raw if os.path.isabs(backref_raw) else os.path.join(gitdir, backref_raw)
+			    )
+			    if backref != dot_git_real:
+			        raise SystemExit(0)
 
 			commondir_file = os.path.join(gitdir, "commondir")
 			if os.path.isfile(commondir_file) and not os.path.islink(commondir_file):
@@ -704,10 +751,25 @@ add_workspace_protection_mounts() {
 			else:
 			    commondir = gitdir
 
+			if commondir != gitdir:
+			    if os.path.dirname(gitdir) != os.path.join(commondir, "worktrees"):
+			        raise SystemExit(0)
+			    if not os.path.isfile(os.path.join(commondir, "HEAD")) or not os.path.isdir(
+			        os.path.join(commondir, "objects")
+			    ):
+			        raise SystemExit(0)
+
 			if touches_private(gitdir) or touches_private(commondir):
 			    raise SystemExit(0)
 
 			mounts = [gitdir]
+			if os.path.isfile(commondir_file) and not os.path.islink(commondir_file):
+			    mounts.append(commondir_file + ":ro")
+			if os.path.isfile(gitdir_backref) and not os.path.islink(gitdir_backref):
+			    mounts.append(gitdir_backref + ":ro")
+			wt_hooks = os.path.join(gitdir, "hooks")
+			if os.path.isdir(wt_hooks) and not os.path.islink(wt_hooks):
+			    mounts.append(wt_hooks + ":ro")
 			wt_cfg = os.path.join(gitdir, "config.worktree")
 			if os.path.isfile(wt_cfg) and not os.path.islink(wt_cfg):
 			    mounts.append(wt_cfg + ":ro")
@@ -715,6 +777,11 @@ add_workspace_protection_mounts() {
 			    mounts.append(commondir)
 			if os.path.isdir(commondir):
 			    hooks = os.path.join(commondir, "hooks")
+			    if not os.path.exists(hooks) and not os.path.islink(hooks):
+			        try:
+			            os.makedirs(hooks, exist_ok=True)
+			        except OSError:
+			            pass
 			    if os.path.isdir(hooks) and not os.path.islink(hooks):
 			        mounts.append(hooks + ":ro")
 			    cfg = os.path.join(commondir, "config")
@@ -732,8 +799,8 @@ if [[ "${AGENT}" == "junie" ]]; then
 		.
 		"${JUNIE_HOME}"
 		"${JUNIE_SHARE}:ro"
-		"${HOME}/.local/bin:ro"
 	)
+	add_mount "${HOME}/.local/bin/junie" ":ro"
 	add_junie_ro_mounts
 	for session in "${DOT_JUNIE_RO}"/sessions/session-*; do
 		[[ -e "${session}" ]] || continue
@@ -755,12 +822,12 @@ else
 	if [[ -n "$(ls -A "${DOT_GEMINI_RO}" 2> /dev/null)" ]]; then
 		add_gemini_ro_mounts
 	fi
-	MOUNTS+=("${HOME}/.local/bin:ro")
+	add_mount "${HOME}/.local/bin/agy" ":ro"
 fi
 
-add_workspace_protection_mounts
-
 if [[ "${UV_ON}" == 1 ]]; then
+	add_mount "${HOME}/.local/bin/uv" ":ro"
+	add_mount "${HOME}/.local/bin/uvx" ":ro"
 	add_mount "${USER_UV}" ":ro"
 	add_mount "${UV_CACHE_MERGED}" "${UV_CACHE_RO}"
 	add_mount "${UV_TOOLS_MERGED}" "${UV_TOOLS_RO}"
@@ -776,6 +843,8 @@ fi
 if [[ ${#CUSTOM_MOUNTS[@]} -gt 0 ]]; then
 	MOUNTS+=("${CUSTOM_MOUNTS[@]}")
 fi
+
+add_workspace_protection_mounts
 
 # Only the variables a mounted tree needs reach the sandbox: with a switch off
 # its paths are absent, which is what leaves `agent-init.sh` linking nothing from

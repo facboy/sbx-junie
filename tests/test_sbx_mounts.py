@@ -763,11 +763,14 @@ class AgentAndBaseKitTest(unittest.TestCase):
     def test_git_worktree_mounts_dot_git_file_and_commondir_protections(self):
         main_git = self.home / "git" / "main-repo" / ".git"
         (main_git / "hooks").mkdir(parents=True)
+        (main_git / "objects").mkdir(parents=True)
+        (main_git / "HEAD").write_text("ref: refs/heads/main\n")
         (main_git / "config").write_text("[core]\n")
         wt_gitdir = main_git / "worktrees" / "wt1"
         wt_gitdir.mkdir(parents=True)
         (wt_gitdir / "HEAD").write_text("ref: refs/heads/main\n")
         (wt_gitdir / "commondir").write_text("../..\n")
+        (wt_gitdir / "gitdir").write_text("%s\n" % (self.project / ".git"))
         (wt_gitdir / "config.worktree").write_text("[core]\n")
         (self.project / ".git").write_text("gitdir: %s\n" % wt_gitdir)
 
@@ -776,6 +779,8 @@ class AgentAndBaseKitTest(unittest.TestCase):
         args = self.passed_args()
         self.assertIn("%s:ro" % (self.project / ".git"), args)
         self.assertIn(str(wt_gitdir.resolve()), args)
+        self.assertIn("%s:ro" % (wt_gitdir.resolve() / "commondir"), args)
+        self.assertIn("%s:ro" % (wt_gitdir.resolve() / "gitdir"), args)
         self.assertIn("%s:ro" % (wt_gitdir.resolve() / "config.worktree"), args)
         self.assertIn(str(main_git.resolve()), args)
         self.assertIn("%s:ro" % (main_git.resolve() / "hooks"), args)
@@ -791,3 +796,149 @@ class AgentAndBaseKitTest(unittest.TestCase):
         args = self.passed_args()
         self.assertIn("%s:ro" % (self.project / ".git"), args)
         self.assertNotIn(str(bogus), args)
+
+    def test_git_worktree_commondir_pointing_to_arbitrary_host_dir_is_not_mounted(self):
+        host_ssh = self.home / "ssh-mock"
+        host_ssh.mkdir()
+        main_git = self.home / "git" / "main-repo" / ".git"
+        wt_gitdir = main_git / "worktrees" / "wt1"
+        wt_gitdir.mkdir(parents=True)
+        (wt_gitdir / "HEAD").write_text("ref: refs/heads/main\n")
+        (wt_gitdir / "gitdir").write_text("%s\n" % (self.project / ".git"))
+        (wt_gitdir / "commondir").write_text("%s\n" % host_ssh)
+        (self.project / ".git").write_text("gitdir: %s\n" % wt_gitdir)
+
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertIn("%s:ro" % (self.project / ".git"), args)
+        self.assertNotIn(str(host_ssh), args)
+        self.assertNotIn(str(wt_gitdir.resolve()), args)
+
+    def test_forged_in_project_git_file_cannot_mount_foreign_gitdir_or_commondir(self):
+        host_ssh = self.home / "ssh-mock"
+        host_ssh.mkdir()
+        fake_git = self.project / ".fakegit"
+        fake_git.mkdir()
+        (fake_git / "HEAD").write_text("ref: refs/heads/main\n")
+        (fake_git / "commondir").write_text("%s\n" % host_ssh)
+        (self.project / ".git").write_text("gitdir: .fakegit\n")
+
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        args = self.passed_args()
+        self.assertNotIn(str(host_ssh), args)
+
+        # Even pointing at a real repo without a matching `gitdir` backref is rejected.
+        real_git = self.home / "git" / "other-repo" / ".git"
+        (real_git / "objects").mkdir(parents=True)
+        (real_git / "HEAD").write_text("ref: refs/heads/main\n")
+        (self.project / ".git").write_text("gitdir: %s\n" % real_git)
+
+        self.argv.unlink()
+        done2 = self.run_script()
+        self.assertEqual(0, done2.returncode, done2.stderr)
+        self.assertNotIn(str(real_git.resolve()), self.passed_args())
+
+    def test_custom_mounts_cannot_shadow_protected_workspace_paths(self):
+        (self.project / ".sbx").mkdir()
+        (self.project / ".git" / "hooks").mkdir(parents=True)
+        (self.project / ".git" / "config").write_text("[core]\n")
+        (self.project / ".idea").mkdir()
+        for entry in (".git", ".git/hooks", ".git/config", ".idea", "."):
+            (self.project / ".sbx" / "config.toml").write_text('mounts = ["%s"]\n' % entry)
+            done = self.run_script()
+            self.assertNotEqual(0, done.returncode, entry)
+            self.assertIn("protected workspace path", done.stderr)
+            self.assertFalse(self.argv.exists())
+
+    def test_ro_mount_approval_cannot_be_escalated_to_rw(self):
+        (self.home / "datasets").mkdir()
+        (self.project / ".sbx").mkdir()
+        (self.project / ".sbx" / "config.toml").write_text('mounts = ["~/datasets:ro"]\n')
+        done = self.run_script(extra_env={"AGENT_SBX_APPROVE_MOUNTS": str(self.home / "datasets")})
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn("%s:ro" % (self.home / "datasets"), self.passed_args())
+
+        # Re-running with :ro succeeds without re-approval.
+        self.argv.unlink()
+        done_ro = self.run_script()
+        self.assertEqual(0, done_ro.returncode, done_ro.stderr)
+        self.assertIn("%s:ro" % (self.home / "datasets"), self.passed_args())
+
+        # Dropping :ro in .sbx/config.toml is refused until RW is explicitly approved.
+        self.argv.unlink()
+        (self.project / ".sbx" / "config.toml").write_text('mounts = ["~/datasets"]\n')
+        done_rw = self.run_script()
+        self.assertNotEqual(0, done_rw.returncode)
+        self.assertIn("not approved (read-write)", done_rw.stderr)
+        self.assertFalse(self.argv.exists())
+
+        # Approving RW succeeds and also satisfies :ro afterwards.
+        done_rw_ok = self.run_script(
+            extra_env={"AGENT_SBX_APPROVE_MOUNTS": str(self.home / "datasets")}
+        )
+        self.assertEqual(0, done_rw_ok.returncode, done_rw_ok.stderr)
+        self.assertIn(str(self.home / "datasets"), self.passed_args())
+
+        self.argv.unlink()
+        (self.project / ".sbx" / "config.toml").write_text('mounts = ["~/datasets:ro"]\n')
+        done_ro_after_rw = self.run_script()
+        self.assertEqual(0, done_ro_after_rw.returncode, done_ro_after_rw.stderr)
+        self.assertIn("%s:ro" % (self.home / "datasets"), self.passed_args())
+
+    def test_config_home_files_and_sbx_state_are_refused_even_when_approved(self):
+        (self.project / ".sbx").mkdir()
+        cfg_root = self.config / "agent-sbx"
+        cfg_root.mkdir(parents=True, exist_ok=True)
+        win_secret = cfg_root / "win-bridge.secret"
+        win_secret.write_text("a" * 64)
+        relayd_toml = cfg_root / "relayd.toml"
+        relayd_toml.write_text("allow_tools = []\n")
+        sbx_state = cfg_root / "sbx-state"
+        sbx_state.mkdir(exist_ok=True)
+
+        for target in (win_secret, relayd_toml, sbx_state):
+            (self.project / ".sbx" / "config.toml").write_text('mounts = ["%s"]\n' % target)
+            done = self.run_script(extra_env={"AGENT_SBX_APPROVE_MOUNTS": str(target)})
+            self.assertNotEqual(0, done.returncode, target)
+            self.assertIn("sandbox configuration directory", done.stderr)
+            self.assertFalse(self.argv.exists())
+
+    def test_absent_git_hooks_directory_is_created_and_mounted_ro(self):
+        (self.project / ".git").mkdir()
+        hooks = self.project / ".git" / "hooks"
+        self.assertFalse(hooks.exists())
+
+        done = self.run_script()
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertTrue(hooks.is_dir())
+        self.assertIn("%s:ro" % hooks, self.passed_args())
+
+    def test_local_bin_mounts_only_needed_binaries_not_whole_directory(self):
+        local_bin = self.home / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        (local_bin / "junie").write_text("#!/bin/sh\n")
+        (local_bin / "agy").write_text("#!/bin/sh\n")
+        (local_bin / "uv").write_text("#!/bin/sh\n")
+        (local_bin / "uvx").write_text("#!/bin/sh\n")
+        (local_bin / "personal-secret").write_text("secret\n")
+
+        done_junie = self.run_script(extra_env={"AGENT_SBX_UV": "1"})
+        self.assertEqual(0, done_junie.returncode, done_junie.stderr)
+        args = self.passed_args()
+        self.assertNotIn("%s:ro" % local_bin, args)
+        self.assertIn("%s:ro" % (local_bin / "junie"), args)
+        self.assertIn("%s:ro" % (local_bin / "uv"), args)
+        self.assertIn("%s:ro" % (local_bin / "uvx"), args)
+        self.assertNotIn("%s:ro" % (local_bin / "agy"), args)
+        self.assertNotIn("%s:ro" % (local_bin / "personal-secret"), args)
+
+        self.argv.unlink()
+        done_agy = self.run_script(["--agent", "agy"], extra_env={"AGENT_SBX_UV": "0"})
+        self.assertEqual(0, done_agy.returncode, done_agy.stderr)
+        args_agy = self.passed_args()
+        self.assertNotIn("%s:ro" % local_bin, args_agy)
+        self.assertIn("%s:ro" % (local_bin / "agy"), args_agy)
+        self.assertNotIn("%s:ro" % (local_bin / "uv"), args_agy)
+        self.assertNotIn("%s:ro" % (local_bin / "junie"), args_agy)

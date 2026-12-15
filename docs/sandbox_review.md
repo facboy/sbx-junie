@@ -686,17 +686,17 @@ Medium. `kit/kit.yaml` drops `com.docker.sandbox/dockerd@1` and `com.docker.sand
 
 Static review of `agent-sbx.sh`, `bin/jb-ide-relayd`, `win-bridge/main.go`, `kit/`, `antigravity-mixin/`, and `.github/workflows/`.
 
-### 37. Arbitrary host directory RW mount via `.git` worktree `commondir` — open
+### 37. Arbitrary host directory RW mount via `.git` worktree `commondir` — fixed
 
-High. `add_workspace_protection_mounts` in `agent-sbx.sh` mounts `gitdir` and `commondir` read-write without checking `mount-approvals`, without mounting `gitdir/commondir:ro`, and without validating that `commondir` is a real git directory owning `gitdir`. An agent in an existing worktree can overwrite `gitdir/commondir` (or create `.git`, `.fakegit/HEAD`, and `.fakegit/commondir` in a non-git workspace) to mount arbitrary host directories (such as `~/.ssh`) read-write on the next run.
+High. `add_workspace_protection_mounts` in `agent-sbx.sh` mounted `gitdir` and `commondir` read-write without checking `mount-approvals`, without mounting `gitdir/commondir:ro`, and without validating that `commondir` is a real git directory owning `gitdir`. It now validates the `gitdir` back-reference, requires `commondir` to own `worktrees/<name>` and contain `HEAD` and `objects/`, and mounts `commondir:ro`, `gitdir:ro` (the back-reference file), and `hooks:ro` read-only.
 
-### 38. Workspace `:ro` protection bypass via `.sbx/config.toml` `mounts` — open
+### 38. Workspace `:ro` protection bypass via `.sbx/config.toml` `mounts` — fixed
 
-High. `read_config_file` auto-approves any `mounts` entry under `root_project`, and `CUSTOM_MOUNTS` is appended to `MOUNTS` after `add_workspace_protection_mounts`. An agent can add `mounts = [".git/hooks", ".git/config", ".idea"]` to `.sbx/config.toml` to shadow the `:ro` protection mounts read-write on the next run.
+High. `read_config_file` auto-approved any `mounts` entry under `root_project`, and `CUSTOM_MOUNTS` was appended after `add_workspace_protection_mounts`. `read_config_file` now rejects any `mounts` entry touching `.git`, `.idea`, or `root_project` itself, and `add_workspace_protection_mounts` runs after `CUSTOM_MOUNTS`.
 
-### 39. Mount approval `:ro` to RW privilege escalation — open
+### 39. Mount approval `:ro` to RW privilege escalation — fixed
 
-High. `mount-approvals/<hash>.json` records only the canonical path (`landed`) without its access mode (`:ro` vs RW). After an operator approves `~/datasets:ro`, the agent can drop `:ro` in `.sbx/config.toml` and receive a read-write mount on the next run without re-approval.
+High. `mount-approvals/<hash>.json` recorded only the canonical path (`landed`) without its access mode (`:ro` vs RW). It now records `:ro` for read-only approvals, allowing RW approvals to satisfy `:ro` while requiring re-approval to upgrade `:ro` to RW.
 
 ### 40. Unvalidated HTTP method and URI path in `jb-ide-relayd` — open
 
@@ -706,17 +706,17 @@ High. `framing_conflict` and `forward_requests` in `bin/jb-ide-relayd` do not re
 
 Medium. `DEFAULT_ALLOW_TOOLS` retains `search_text`, `search_regex`, `search_file`, `search_symbol`, and `get_run_configurations`. Calling search tools with `paths` omitted or `["."]` passes `refused_path`, while the host IDE may follow symlinks planted in the writable workspace during indexing or searching; `get_run_configurations` can also expose environment secrets in IDE run configs. Operators needing strict host-read isolation can narrow `allow_tools` in `relayd.toml`.
 
-### 42. Incomplete `private` blocklist in `agent-sbx.sh` — open
+### 42. Incomplete `private` blocklist in `agent-sbx.sh` — fixed
 
-Medium. `private` and `touches_private` block only `relay-secrets` and `mount-approvals`, leaving `win-bridge.secret`, `relayd.toml`, and `sbx-state` (other projects' state) unblocked if targeted directly.
+Medium. `private` and `touches_private` blocked only `relay-secrets` and `mount-approvals`, leaving `win-bridge.secret`, `relayd.toml`, and `sbx-state` unblocked. Both now block all of `CONFIG_HOME`.
 
-### 43. Absent `.git/hooks`, `.idea`, and `config.worktree` can be created by the sandbox — open
+### 43. Absent `.git/hooks`, `.idea`, and `config.worktree` can be created by the sandbox — fixed
 
-Medium. Protection mounts are added only when those paths already exist on the host; when absent, the sandbox can create them inside the writable workspace or `gitdir`.
+Medium. `add_workspace_protection_mounts` now creates absent `.git/hooks` directories (in `.git`, submodules, and worktree `commondir`) before mounting them `:ro`.
 
-### 44. Broad `~/.local/bin:ro` mount and OAuth `resourceHosts` scope — open
+### 44. Broad `~/.local/bin:ro` mount and OAuth `resourceHosts` scope — partially fixed
 
-Medium. `agent-sbx.sh` mounts all of `~/.local/bin:ro` instead of only the needed binaries (`junie`, `agy`, `uv`, `uvx`). `antigravity-mixin/antigravity-mixin.yaml` also includes `www.googleapis.com` in OAuth `resourceHosts`, bounded by the OAuth token's scopes.
+Medium. `agent-sbx.sh` now mounts only the needed binaries (`~/.local/bin/junie` or `agy`, plus `uv` and `uvx` when `UV_ON=1`) instead of all of `~/.local/bin:ro`. `antigravity-mixin/antigravity-mixin.yaml` still includes `www.googleapis.com` in OAuth `resourceHosts`, bounded by the OAuth token's scopes.
 
 ### 45. Symlink TOCTOU in `init_gemini_home` (`settings.json`) — open
 
