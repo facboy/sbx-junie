@@ -337,7 +337,7 @@ class SetupGeminiBindfsTest(unittest.TestCase):
                 "PATH": "%s:/usr/bin:/bin" % bindir,
                 "BINDFS_LOG": str(log),
                 "AGENT_SBX_KEEP_SSH_AGENT": "1",
-                "AGENT_SBX_NO_CLIPBOARD": "1",
+                "AGENT_SBX_ALLOW_CLIPBOARD": "1",
             }
             done = subprocess.run(
                 ["bash", str(ROOT / "setup-agent-sbx.sh")],

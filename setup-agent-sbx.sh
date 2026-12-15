@@ -86,25 +86,21 @@ if [ "${AGENT_SBX_KEEP_SSH_AGENT:-}" != 1 ] && command -v sbx > /dev/null 2>&1; 
   fi
 fi
 
-# A sandbox has no X or Wayland server, so the runtime puts wl-copy, xclip and
-# xsel on its PATH as shims that post the text to the host bridge; a real tool
-# from a distro package could reach no display, and /usr/local/bin precedes
-# /usr/bin anyway, so it would be shadowed by the shim. The write is therefore a
-# write to your host clipboard, and the host gates it. Left off, copy fails and
-# the hint shown -- "Install wl-clipboard, xclip, or xsel" -- names a cause
-# that is not the one in play, since the tool it ran is present. Reads are open
-# either way, so a sandbox can already paste from your clipboard.
-# AGENT_SBX_NO_CLIPBOARD=1 leaves the setting alone.
-if [ "${AGENT_SBX_NO_CLIPBOARD:-}" != 1 ] && command -v sbx > /dev/null 2>&1; then
-  if [ "$(sbx settings get clipboard.textCopy 2> /dev/null)" != true ]; then
-    if sbx settings set clipboard.textCopy true > /dev/null 2>&1; then
-      echo "agent-sbx: enabling clipboard text copy, so a copy made in a sandbox" >&2
-      echo "  reaches this host's clipboard. Turn it back off with:" >&2
-      echo "    sbx settings set clipboard.textCopy false" >&2
-    else
-      echo "agent-sbx: could not enable clipboard text copy; a copy made in a" >&2
-      echo "  sandbox stays off until it is:" >&2
+# A sandbox has no X or Wayland server, so the runtime shims wl-copy, xclip, and
+# xsel to post to the host clipboard bridge. Keeping clipboard.textCopy off stops
+# sandbox processes from overwriting the host clipboard; terminal paste and
+# terminal selection-copy still work through the PTY.
+# AGENT_SBX_ALLOW_CLIPBOARD=1 leaves the setting alone.
+if [ "${AGENT_SBX_ALLOW_CLIPBOARD:-}" != 1 ] && command -v sbx > /dev/null 2>&1; then
+  if [ "$(sbx settings get clipboard.textCopy 2> /dev/null)" = true ]; then
+    if sbx settings set clipboard.textCopy false > /dev/null 2>&1; then
+      echo "agent-sbx: disabling clipboard text copy, so sandboxes cannot" >&2
+      echo "  overwrite this host's clipboard. Turn it back on with:" >&2
       echo "    sbx settings set clipboard.textCopy true" >&2
+    else
+      echo "agent-sbx: could not disable clipboard text copy; sandboxes can" >&2
+      echo "  overwrite this host's clipboard until it is:" >&2
+      echo "    sbx settings set clipboard.textCopy false" >&2
     fi
   fi
 fi

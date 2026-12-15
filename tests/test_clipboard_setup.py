@@ -1,10 +1,9 @@
-"""`setup-agent-sbx.sh` turns clipboard text copy on, once.
+"""`setup-agent-sbx.sh` turns clipboard text copy off by default.
 
-A sandbox has no display server, so the runtime supplies `wl-copy`, `xclip` and
-`xsel` as shims that post the text to the host bridge; the host gates that write
-on `clipboard.textCopy`. With the setting off the bridge answers 403 and Junie
-reports a failed copy, hinting at those packages even though the tool it ran is
-present, so the setup script turns the setting on and says how to undo it.
+A sandbox has no display server, so the runtime supplies `wl-copy`, `xclip`, and
+`xsel` as shims that post text to the host bridge; the host gates that write on
+`clipboard.textCopy`. The setup script turns the setting off so sandbox
+processes cannot overwrite the host clipboard, and prints how to re-enable it.
 """
 import pathlib
 import subprocess
@@ -20,7 +19,7 @@ printf '%s\\n' "$*" >> "$SBX_LOG"
 case "$1 $2" in
   "settings get")
     case "$3" in
-      clipboard.textCopy) printf '%s\\n' "${STUB_CLIPBOARD:-false}" ;;
+      clipboard.textCopy) printf '%s\\n' "${STUB_CLIPBOARD:-true}" ;;
       ssh.agentForwardingEnabled) printf 'false\\n' ;;
     esac
     ;;
@@ -73,20 +72,20 @@ class ClipboardSetupTest(unittest.TestCase):
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
-    def test_copy_is_turned_on_and_the_undo_is_printed(self):
+    def test_copy_is_turned_off_and_the_undo_is_printed(self):
         done = self.run_setup()
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertIn("settings set clipboard.textCopy true", self.calls())
-        self.assertIn("sbx settings set clipboard.textCopy false", done.stderr)
+        self.assertIn("settings set clipboard.textCopy false", self.calls())
+        self.assertIn("sbx settings set clipboard.textCopy true", done.stderr)
 
-    def test_a_setting_already_on_is_left_alone(self):
-        done = self.run_setup(STUB_CLIPBOARD="true")
+    def test_a_setting_already_off_is_left_alone(self):
+        done = self.run_setup(STUB_CLIPBOARD="false")
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertNotIn("settings set clipboard.textCopy true", self.calls())
+        self.assertNotIn("settings set clipboard.textCopy false", self.calls())
         self.assertNotIn("clipboard", done.stderr)
 
     def test_the_opt_out_skips_the_step(self):
-        done = self.run_setup(AGENT_SBX_NO_CLIPBOARD="1")
+        done = self.run_setup(AGENT_SBX_ALLOW_CLIPBOARD="1")
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertNotIn("settings get clipboard.textCopy", self.calls())
         self.assertNotIn("clipboard", done.stderr)
@@ -94,7 +93,7 @@ class ClipboardSetupTest(unittest.TestCase):
     def test_a_failed_set_names_the_command_that_fixes_it(self):
         done = self.run_setup(STUB_SET_FAILS="1")
         self.assertEqual(0, done.returncode, done.stderr)
-        self.assertIn("sbx settings set clipboard.textCopy true", done.stderr)
+        self.assertIn("sbx settings set clipboard.textCopy false", done.stderr)
 
     def test_no_sbx_on_the_path_is_not_an_error(self):
         (self.bindir / "sbx").unlink()
