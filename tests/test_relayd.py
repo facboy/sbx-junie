@@ -85,6 +85,7 @@ class SpliceSession:
             sock.settimeout(TIMEOUT)
         self.client_reader = Reader(self.client)
         self.ide_reader = Reader(self.ide)
+        self.path = b"/rpc" if methods is not None else b"/mcp"
         self.thread = threading.Thread(
             target=relayd.splice_mcp,
             args=(self.relay_client, self.relay_upstream, allow, root, methods),
@@ -93,7 +94,7 @@ class SpliceSession:
 
     def send(self, body, chunked=False):
         """Write one request, returning the bytes the relay should forward."""
-        head = (b"POST /mcp HTTP/1.1\r\nHost: relay\r\n"
+        head = (b"POST " + self.path + b" HTTP/1.1\r\nHost: relay\r\n"
                 b"Content-Type: application/json\r\n")
         if chunked:
             raw = (head + b"Transfer-Encoding: chunked\r\n\r\n"
@@ -1835,3 +1836,40 @@ class SecurityHardeningTest(unittest.TestCase):
         forwarded = session.forwarded()
         _, fbody = forwarded.split(b"\r\n\r\n", 1)
         self.assertEqual(fbody, b'{"jsonrpc": "2.0", "id": 1, "method": "ping"}')
+
+    def test_mcp_http_method_and_path_allowlist(self):
+        for bad_req in (
+            b"GET /api/something HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            b"POST /other HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+            b"PUT /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+            b"GET /stream/../api HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+        ):
+            session = self.session()
+            session.client.sendall(bad_req)
+            head, body = session.client_reader.read_message()
+            self.assertTrue(b"403" in head or b"400" in head, (bad_req, head))
+            self.assertTrue(session.ide_is_silent(), bad_req)
+
+        for good_req in (
+            b"GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            b"DELETE /stream HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            b'POST /message?sessionId=abc HTTP/1.1\r\nHost: localhost\r\nContent-Length: 45\r\n\r\n{"jsonrpc": "2.0", "id": 1, "method": "ping"}',
+        ):
+            session = self.session()
+            session.client.sendall(good_req)
+            self.assertEqual(session.forwarded(), good_req)
+
+    def test_rpc_http_method_path_and_empty_body_rejected(self):
+        for bad_req in (
+            b"GET /rpc HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            b'POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 39\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"ping"}',
+            b'POST /other HTTP/1.1\r\nHost: localhost\r\nContent-Length: 39\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"ping"}',
+            b"POST /rpc HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+        ):
+            session = SpliceSession(None, "/project", methods=relayd.DEFAULT_ALLOW_RPC)
+            self.addCleanup(session.close)
+            session.client.sendall(bad_req)
+            head, _ = session.client_reader.read_message()
+            self.assertTrue(b"403" in head or b"400" in head, (bad_req, head))
+            self.assertTrue(session.ide_is_silent(), bad_req)

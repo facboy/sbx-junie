@@ -698,9 +698,9 @@ High. `read_config_file` auto-approved any `mounts` entry under `root_project`, 
 
 High. `mount-approvals/<hash>.json` recorded only the canonical path (`landed`) without its access mode (`:ro` vs RW). It now records `:ro` for read-only approvals, allowing RW approvals to satisfy `:ro` while requiring re-approval to upgrade `:ro` to RW.
 
-### 40. Unvalidated HTTP method and URI path in `jb-ide-relayd` — open
+### 40. Unvalidated HTTP method and URI path in `jb-ide-relayd` — fixed
 
-High. `framing_conflict` and `forward_requests` in `bin/jb-ide-relayd` do not restrict HTTP methods or request target paths. Any bodyless request (such as `GET` or `DELETE` to arbitrary paths) skips JSON-RPC filtering and is forwarded to the host IDE HTTP server with `auth` injected.
+High. `framing_conflict` and `forward_requests` in `bin/jb-ide-relayd` did not restrict HTTP methods or request target paths, allowing bodyless requests (such as `GET` or `DELETE` to arbitrary paths) to reach the host IDE HTTP server with `auth` injected. `allowed_http_request` now enforces method and path allowlists (`POST /rpc` on RPC; `GET`/`POST`/`DELETE` on `/stream`, `/mcp`, `/sse`, `/message` on MCP), and empty-body RPC or `POST` requests are rejected with `400 Bad Request`.
 
 ### 41. Host file disclosure via workspace symlinks in allowlisted search MCP tools — open
 

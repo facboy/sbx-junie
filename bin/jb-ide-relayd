@@ -201,6 +201,11 @@ DEFAULT_ALLOW_MCP_METHODS = (
     "tools/list",
     "tools/call",
 )
+# HTTP methods and paths allowed on the RPC and MCP channels.
+ALLOWED_RPC_HTTP_METHODS = frozenset((b"POST",))
+ALLOWED_RPC_PATHS = frozenset((b"/rpc",))
+ALLOWED_MCP_HTTP_METHODS = frozenset((b"GET", b"POST", b"DELETE"))
+ALLOWED_MCP_PATHS = frozenset((b"/stream", b"/mcp", b"/sse", b"/message"))
 # What the plugin may be asked for over the RPC relay, as exact method names. The
 # plugin's dispatch surface is 15 advertised services with 51 methods between
 # them, not the one method this daemon itself calls, and the CLI drives most of
@@ -1366,6 +1371,20 @@ def framing_conflict(head):
     return b"content-length" in seen and b"transfer-encoding" in seen
 
 
+def allowed_http_request(start_line, is_rpc):
+    """Return whether `start_line` names an allowed HTTP method and URI path."""
+    parts = start_line.split(b" ")
+    if len(parts) != 3:
+        return False
+    method, target, _ = parts
+    path = target.split(b"?", 1)[0]
+    if is_rpc:
+        return (method in ALLOWED_RPC_HTTP_METHODS
+                and path in ALLOWED_RPC_PATHS
+                and b"?" not in target)
+    return method in ALLOWED_MCP_HTTP_METHODS and path in ALLOWED_MCP_PATHS
+
+
 def read_body(conn, headers):
     """The next body as raw bytes, or None when its framing is unusable.
 
@@ -2383,7 +2402,7 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None,
                         return
                     continue
                 note_activity()
-                _, headers = parse_head(head)
+                start_line, headers = parse_head(head)
                 unreadable = framing_conflict(head)
                 if unreadable:
                     try:
@@ -2393,12 +2412,33 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None,
                         pass
                     stop()
                     return
+                filtered = allow is not None or methods is not None
+                if filtered and not allowed_http_request(start_line, methods is not None):
+                    try:
+                        answer_locked(refused_head(
+                            session.get("id"),
+                            refusal_body(None, {"code": -32601,
+                                                "message": "HTTP request target is not allowed"}),
+                            b"403 Forbidden"))
+                    except OSError:
+                        pass
+                    stop()
+                    return
                 body = read_body_or_lull(client_conn, headers)
                 if body is None:
                     stop()
                     return
                 message = None
-                filtered = allow is not None or methods is not None
+                req_method = start_line.split(b" ", 1)[0]
+                if filtered and not body and (methods is not None or req_method == b"POST"):
+                    try:
+                        if not answer_locked(refused_head(
+                                session.get("id"), PARSE_ERROR_REPLY, b"400 Bad Request")):
+                            stop()
+                            return
+                    except OSError:
+                        return
+                    continue
                 if body and filtered:
                     # A chunked body arrives still framed and a batch arrives as
                     # a list; both are decoded here, and a message the filter
