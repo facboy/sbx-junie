@@ -463,13 +463,20 @@ init_gemini_home() {
 				/usr/bin/ln -sfn "${DOT_GEMINI_RO}/antigravity-cli/${cli_name}" "${GEMINI_HOME}/antigravity-cli/${cli_name}"
 			fi
 		done
-		if [[ -L "${GEMINI_HOME}/antigravity-cli/settings.json" ]]; then
-			rm -f "${GEMINI_HOME}/antigravity-cli/settings.json"
-		fi
-		if [[ ! -e "${GEMINI_HOME}/antigravity-cli/settings.json" &&
-			-f "${DOT_GEMINI_RO}/antigravity-cli/settings.json" ]]; then
-			cp "${DOT_GEMINI_RO}/antigravity-cli/settings.json" "${GEMINI_HOME}/antigravity-cli/settings.json"
-			chmod u+w "${GEMINI_HOME}/antigravity-cli/settings.json"
+		if [[ -f "${DOT_GEMINI_RO}/antigravity-cli/settings.json" ]]; then
+			python3 - "${DOT_GEMINI_RO}/antigravity-cli/settings.json" "${GEMINI_HOME}/antigravity-cli/settings.json" <<-'PY'
+				import os, shutil, sys
+
+				src, dst = sys.argv[1], sys.argv[2]
+				if os.path.islink(dst):
+				    os.unlink(dst)
+				try:
+				    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+				except FileExistsError:
+				    raise SystemExit(0)
+				with open(src, "rb") as in_handle, os.fdopen(fd, "wb") as out_handle:
+				    shutil.copyfileobj(in_handle, out_handle)
+			PY
 		fi
 	fi
 }

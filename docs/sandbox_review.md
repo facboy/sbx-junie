@@ -718,9 +718,9 @@ Medium. `add_workspace_protection_mounts` now creates absent `.git/hooks` direct
 
 Medium. `agent-sbx.sh` now mounts only the needed binaries (`~/.local/bin/junie` or `agy`, plus `uv` and `uvx` when `UV_ON=1`) instead of all of `~/.local/bin:ro`. `antigravity-mixin/antigravity-mixin.yaml` still includes `www.googleapis.com` in OAuth `resourceHosts`, bounded by the OAuth token's scopes.
 
-### 45. Symlink TOCTOU in `init_gemini_home` (`settings.json`) — open
+### 45. Symlink TOCTOU in `init_gemini_home` (`settings.json`) — fixed
 
-Low. `init_gemini_home` uses `rm -f`, `cp`, and `chmod u+w` instead of `O_NOFOLLOW`.
+Low. `init_gemini_home` now unlinks symlinks and opens `settings.json` with `os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW` at mode `0600`.
 
 ### 46. Unbounded connection concurrency in `jb-ide-relayd` and `win-bridge` — open
 

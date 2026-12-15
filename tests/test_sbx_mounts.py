@@ -942,3 +942,22 @@ class AgentAndBaseKitTest(unittest.TestCase):
         self.assertIn("%s:ro" % (local_bin / "agy"), args_agy)
         self.assertNotIn("%s:ro" % (local_bin / "uv"), args_agy)
         self.assertNotIn("%s:ro" % (local_bin / "junie"), args_agy)
+
+    def test_init_gemini_home_replaces_symlinked_settings_json_without_touching_target(self):
+        settings_src = self.gemini_ro / "antigravity-cli" / "settings.json"
+        expected = settings_src.read_text()
+        done = self.run_script(["--agent", "agy"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        state_dir = next((self.config / "agent-sbx" / "sbx-state").iterdir())
+        settings_dst = state_dir / "_gemini" / "antigravity-cli" / "settings.json"
+        host_target = self.home / "host-settings-target.json"
+        host_target.write_text('{"host": "untouched"}\n')
+        settings_dst.unlink()
+        settings_dst.symlink_to(host_target)
+
+        done2 = self.run_script(["--agent", "agy"])
+        self.assertEqual(0, done2.returncode, done2.stderr)
+        self.assertFalse(settings_dst.is_symlink())
+        self.assertEqual(expected, settings_dst.read_text())
+        self.assertEqual(0o600, settings_dst.stat().st_mode & 0o777)
+        self.assertEqual('{"host": "untouched"}\n', host_target.read_text())
