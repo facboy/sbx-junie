@@ -320,6 +320,7 @@ REAP_TIMEOUT = 60
 # the only way to reach this; past it the session ends rather than growing the
 # queue for as long as the stream lasts.
 OWED_LIMIT = 1024
+MAX_CONNECTIONS = 64
 # The `PairHello` sent to a plugin's pair socket: who is asking, and what for. The
 # plugin records both and answers with a token; neither is checked against a list.
 PAIR_CLIENT = "jb-ide-relayd"
@@ -2840,7 +2841,7 @@ def handle(conn, instances_dir, secrets_dir, allow_state, win_bridge=None):
         relay_rpc(conn, instances_dir, digest, allow_state, win_bridge)
 
 
-def serve(conn, instances_dir, secrets_dir, allow_state, win_bridge=None):
+def serve(conn, instances_dir, secrets_dir, allow_state, win_bridge=None, sem=None):
     """`handle` for one connection, with the socket closed whatever happens.
 
     A connection that fails in a way nobody anticipated must not leave its
@@ -2858,6 +2859,8 @@ def serve(conn, instances_dir, secrets_dir, allow_state, win_bridge=None):
             conn.close()
         except OSError:
             pass
+        if sem is not None:
+            sem.release()
 
 
 def main(argv):
@@ -2953,13 +2956,21 @@ def main(argv):
     report_allow_rpc(allow_state.methods, allow_state.rpc_source)
     install_reload_handler(allow_state)
 
+    sem = threading.BoundedSemaphore(MAX_CONNECTIONS)
     while True:
         try:
             conn, _ = listener.accept()
         except OSError:
             continue
+        if not sem.acquire(blocking=False):
+            try:
+                conn.close()
+            except OSError:
+                pass
+            sys.stderr.write("jb-ide-relayd: connection limit (%d) reached\n" % MAX_CONNECTIONS)
+            continue
         threading.Thread(target=serve,
-                         args=(conn, instances_dir, secrets_dir, allow_state, win_bridge),
+                         args=(conn, instances_dir, secrets_dir, allow_state, win_bridge, sem),
                          daemon=True).start()
 
 

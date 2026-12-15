@@ -194,3 +194,23 @@ func TestSecretAutoCreation(t *testing.T) {
 		t.Fatalf("reloaded secret mismatch: %q vs %q (%v)", string(loaded), string(secret), err)
 	}
 }
+
+func TestConnectionLimit(t *testing.T) {
+	srv := &bridgeServer{
+		instancesDir: t.TempDir(),
+		secret:       []byte(strings.Repeat("a", 64)),
+		logger:       log.New(io.Discard, "", 0),
+		sem:          make(chan struct{}, 1),
+	}
+	srv.sem <- struct{}{}
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+	if srv.serveConn(c1) {
+		t.Fatal("expected serveConn to reject when semaphore is full")
+	}
+	buf := make([]byte, 1)
+	if _, err := c2.Read(buf); err == nil {
+		t.Fatal("expected rejected connection to be closed")
+	}
+	<-srv.sem
+}

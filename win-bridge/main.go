@@ -28,6 +28,7 @@ const (
 	dialTimeout     = 5 * time.Second
 	idleTimeout     = 600 * time.Second
 	secretHexLen    = 64
+	maxConnections  = 64
 )
 
 type instanceEntry struct {
@@ -42,6 +43,7 @@ type bridgeServer struct {
 	secret       []byte
 	logger       *log.Logger
 	authOnce     sync.Once
+	sem          chan struct{}
 }
 
 func isValidSecret(s string) bool {
@@ -233,6 +235,25 @@ func spliceConns(client, upstream net.Conn) {
 	wg.Wait()
 }
 
+func (s *bridgeServer) serveConn(conn net.Conn) bool {
+	if s.sem != nil {
+		select {
+		case s.sem <- struct{}{}:
+		default:
+			_ = conn.Close()
+			s.logger.Printf("win-bridge: connection limit (%d) reached", cap(s.sem))
+			return false
+		}
+	}
+	go func() {
+		if s.sem != nil {
+			defer func() { <-s.sem }()
+		}
+		s.handleConn(conn)
+	}()
+	return true
+}
+
 func (s *bridgeServer) handleConn(conn net.Conn) {
 	payload, ok := readPreamble(conn)
 	if !ok {
@@ -337,13 +358,14 @@ func run(args []string, logger *log.Logger) int {
 		instancesDir: *instancesDir,
 		secret:       secret,
 		logger:       logger,
+		sem:          make(chan struct{}, maxConnections),
 	}
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			continue
 		}
-		go srv.handleConn(conn)
+		srv.serveConn(conn)
 	}
 }
 

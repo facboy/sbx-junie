@@ -1873,3 +1873,29 @@ class SecurityHardeningTest(unittest.TestCase):
             head, _ = session.client_reader.read_message()
             self.assertTrue(b"403" in head or b"400" in head, (bad_req, head))
             self.assertTrue(session.ide_is_silent(), bad_req)
+
+    def test_serve_releases_connection_semaphore_on_success_and_error(self):
+        self.assertGreater(relayd.MAX_CONNECTIONS, 0)
+        sem = threading.BoundedSemaphore(1)
+        a, b = socket.socketpair()
+        self.addCleanup(b.close)
+        a.sendall(b"JUNIE-RELAY 1 health\n")
+        self.assertTrue(sem.acquire(blocking=False))
+        relayd.serve(b, "", "", None, sem=sem)
+        self.assertIn(b"JUNIE-RELAY 1 ok", a.recv(64))
+        a.close()
+        self.assertTrue(sem.acquire(blocking=False))
+        sem.release()
+
+        # Exception inside handle still releases sem.
+        class BrokenConn:
+            def settimeout(self, _):
+                raise RuntimeError("boom")
+
+            def close(self):
+                pass
+
+        self.assertTrue(sem.acquire(blocking=False))
+        relayd.serve(BrokenConn(), "", "", None, sem=sem)
+        self.assertTrue(sem.acquire(blocking=False))
+        sem.release()

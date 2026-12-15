@@ -722,9 +722,9 @@ Medium. `agent-sbx.sh` now mounts only the needed binaries (`~/.local/bin/junie`
 
 Low. `init_gemini_home` now unlinks symlinks and opens `settings.json` with `os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW` at mode `0600`.
 
-### 46. Unbounded connection concurrency in `jb-ide-relayd` and `win-bridge` — open
+### 46. Unbounded connection concurrency in `jb-ide-relayd` and `win-bridge` — fixed
 
-Low. Both loopback daemons spawn an unbounded thread or goroutine per accepted connection.
+Low. Both `bin/jb-ide-relayd` (`MAX_CONNECTIONS = 64`) and `win-bridge/main.go` (`maxConnections = 64`) now cap concurrent connections with a non-blocking semaphore and close excess connections immediately.
 
 ### 47. CI/CD workflow permission and pinning hardening — open
 
