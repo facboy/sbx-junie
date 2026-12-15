@@ -91,13 +91,25 @@ RUN rm -f /etc/sudoers.d/agent \
  && gpasswd -d agent sudo || true \
  && gpasswd -d agent docker || true
 
+# Docker 29's containerd overlayfs snapshotter fails with EINVAL on nested overlayfs.
 RUN cat <<'EOF' > /usr/local/bin/start-rootless-docker && chmod 0755 /usr/local/bin/start-rootless-docker
 #!/bin/sh
 export HOME="${HOME:-/home/agent}"
 export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
 runtime_dir="/tmp/agent-runtime"
 export XDG_RUNTIME_DIR="${runtime_dir}"
-mkdir -p -m 0700 "${runtime_dir}"
+mkdir -p "${runtime_dir}" && chmod 0700 "${runtime_dir}"
+config_dir="${XDG_CONFIG_HOME:-${HOME}/.config}/docker"
+daemon_json="${config_dir}/daemon.json"
+if [ ! -f "${daemon_json}" ]; then
+	if [ -r /dev/fuse ] && [ -w /dev/fuse ] && command -v fuse-overlayfs >/dev/null 2>&1; then
+		storage_driver="fuse-overlayfs"
+	else
+		storage_driver="vfs"
+	fi
+	mkdir -p "${config_dir}"
+	printf '{\n  "features": {\n    "containerd-snapshotter": false\n  },\n  "storage-driver": "%s"\n}\n' "${storage_driver}" > "${daemon_json}"
+fi
 if [ ! -S "${runtime_dir}/docker.sock" ] && command -v dockerd-rootless.sh >/dev/null 2>&1; then
 	setsid -f dockerd-rootless.sh >"${runtime_dir}/dockerd.log" 2>&1
 fi

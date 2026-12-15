@@ -2,6 +2,8 @@
 import json
 import os
 import pathlib
+import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -441,6 +443,7 @@ class KitRootlessDockerTest(unittest.TestCase):
     def test_kit_dockerfile_strips_vm_root_and_sets_rootless_docker(self):
         dockerfile = (ROOT / "kit" / "kit.dockerfile").read_text()
         self.assertIn("docker-ce-rootless-extras", dockerfile)
+        self.assertIn("fuse-overlayfs", dockerfile)
         self.assertIn("iproute2", dockerfile)
         self.assertIn("slirp4netns", dockerfile)
         self.assertIn("uidmap", dockerfile)
@@ -452,6 +455,92 @@ class KitRootlessDockerTest(unittest.TestCase):
         self.assertIn('runtime_dir="/tmp/agent-runtime"', dockerfile)
         self.assertIn('HOME="${HOME:-/home/agent}"', dockerfile)
         self.assertIn('LABEL com.docker.sandboxes.start-docker="false"', dockerfile)
+
+    def test_start_rootless_docker_writes_daemon_json(self):
+        dockerfile = (ROOT / "kit" / "kit.dockerfile").read_text()
+        match = re.search(
+            r"RUN cat <<'EOF' > /usr/local/bin/start-rootless-docker[^\n]*\n(.*?)\nEOF\n",
+            dockerfile,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "start-rootless-docker heredoc not found")
+        script_body = match.group(1) + "\n"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            script = tmp / "start-rootless-docker"
+            script.write_text(script_body)
+            script.chmod(0o755)
+
+            sh_check = subprocess.run(["sh", "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(0, sh_check.returncode, sh_check.stderr)
+
+            if shutil.which("shellcheck"):
+                sc = subprocess.run(
+                    ["shellcheck", "-s", "sh", str(script)], capture_output=True, text=True
+                )
+                self.assertEqual(0, sc.returncode, sc.stdout + sc.stderr)
+
+            bindir = tmp / "bin"
+            bindir.mkdir()
+            for tool in ("mkdir", "chmod"):
+                tool_bin = shutil.which(tool)
+                self.assertIsNotNone(tool_bin)
+                (bindir / tool).symlink_to(tool_bin)
+
+            home_dir = tmp / "home"
+            home_dir.mkdir()
+            config_home = tmp / "config"
+            base_env = {"HOME": str(home_dir), "XDG_CONFIG_HOME": str(config_home), "PATH": str(bindir)}
+
+            # Without fuse-overlayfs on PATH, falls back to vfs.
+            res = subprocess.run([str(script)], env=base_env, capture_output=True, text=True)
+            self.assertEqual(0, res.returncode, res.stderr)
+            daemon_json = config_home / "docker" / "daemon.json"
+            self.assertTrue(daemon_json.is_file())
+            self.assertEqual(
+                {"features": {"containerd-snapshotter": False}, "storage-driver": "vfs"},
+                json.loads(daemon_json.read_text()),
+            )
+
+            dockerd_bin = shutil.which("dockerd")
+            if dockerd_bin:
+                val = subprocess.run(
+                    [dockerd_bin, "--validate", "--config-file", str(daemon_json)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(0, val.returncode, val.stdout + val.stderr)
+
+            # Existing daemon.json is preserved untouched.
+            custom_cfg = '{"storage-driver": "overlay2"}\n'
+            daemon_json.write_text(custom_cfg)
+            res = subprocess.run([str(script)], env=base_env, capture_output=True, text=True)
+            self.assertEqual(0, res.returncode, res.stderr)
+            self.assertEqual(custom_cfg, daemon_json.read_text())
+
+            # With fuse-overlayfs on PATH and rw /dev/fuse, selects fuse-overlayfs.
+            if os.access("/dev/fuse", os.R_OK | os.W_OK):
+                daemon_json.unlink()
+                stub_fuse = bindir / "fuse-overlayfs"
+                stub_fuse.write_text("#!/bin/sh\nexit 0\n")
+                stub_fuse.chmod(0o755)
+                res = subprocess.run([str(script)], env=base_env, capture_output=True, text=True)
+                self.assertEqual(0, res.returncode, res.stderr)
+                self.assertEqual(
+                    {
+                        "features": {"containerd-snapshotter": False},
+                        "storage-driver": "fuse-overlayfs",
+                    },
+                    json.loads(daemon_json.read_text()),
+                )
+                if dockerd_bin:
+                    val = subprocess.run(
+                        [dockerd_bin, "--validate", "--config-file", str(daemon_json)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(0, val.returncode, val.stdout + val.stderr)
 
     def test_mixins_start_rootless_docker(self):
         for rel in (
