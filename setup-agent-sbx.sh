@@ -86,21 +86,23 @@ if [ "${AGENT_SBX_KEEP_SSH_AGENT:-}" != 1 ] && command -v sbx > /dev/null 2>&1; 
   fi
 fi
 
-# A sandbox has no X or Wayland server, so the runtime shims wl-copy, xclip, and
-# xsel to post to the host clipboard bridge. Keeping clipboard.textCopy off stops
-# sandbox processes from overwriting the host clipboard; terminal paste and
-# terminal selection-copy still work through the PTY.
-# AGENT_SBX_ALLOW_CLIPBOARD=1 leaves the setting alone.
+# A sandbox has no X or Wayland server, so the runtime shims wl-copy, wl-paste,
+# xclip, and xsel to talk to the host clipboard bridge. Keeping all three
+# clipboard settings off stops sandbox processes from reading or overwriting the
+# host clipboard; terminal paste and terminal selection-copy still work through
+# the PTY. AGENT_SBX_ALLOW_CLIPBOARD=1 leaves the settings alone.
 if [ "${AGENT_SBX_ALLOW_CLIPBOARD:-}" != 1 ] && command -v sbx > /dev/null 2>&1; then
-  if [ "$(sbx settings get clipboard.textCopy 2> /dev/null)" = true ]; then
-    if sbx settings set clipboard.textCopy false > /dev/null 2>&1; then
-      echo "agent-sbx: disabling clipboard text copy, so sandboxes cannot" >&2
-      echo "  overwrite this host's clipboard. Turn it back on with:" >&2
-      echo "    sbx settings set clipboard.textCopy true" >&2
-    else
-      echo "agent-sbx: could not disable clipboard text copy; sandboxes can" >&2
-      echo "  overwrite this host's clipboard until it is:" >&2
-      echo "    sbx settings set clipboard.textCopy false" >&2
+  for clip_key in clipboard.textCopy clipboard.textPaste clipboard.imagePaste; do
+    if [ "$(sbx settings get "${clip_key}" 2> /dev/null)" = true ]; then
+      if sbx settings set "${clip_key}" false > /dev/null 2>&1; then
+        echo "agent-sbx: disabling ${clip_key}, so sandboxes cannot" >&2
+        echo "  access this host's clipboard. Turn it back on with:" >&2
+        echo "    sbx settings set ${clip_key} true" >&2
+      else
+        echo "agent-sbx: could not disable ${clip_key}; sandboxes can" >&2
+        echo "  access this host's clipboard until it is:" >&2
+        echo "    sbx settings set ${clip_key} false" >&2
+      fi
     fi
-  fi
+  done
 fi

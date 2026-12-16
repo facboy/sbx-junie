@@ -43,12 +43,13 @@ daemon, since a sandbox that already exists keeps the agent it was started with.
 `sbx settings set ssh.agentForwardingEnabled true` that turns the setting back on for every
 sandbox the daemon serves; `AGENT_SBX_KEEP_SSH_AGENT=1` skips the step.
 
-It also turns clipboard text copy off so sandbox processes cannot overwrite your host clipboard.
-A sandbox has no X or Wayland server, so the runtime supplies `wl-copy`, `xclip`, and `xsel` as
-shims that post text to the host bridge. The step runs only while `sbx` reports
-`clipboard.textCopy` on, and prints `sbx settings set clipboard.textCopy true` to turn it back on;
-`AGENT_SBX_ALLOW_CLIPBOARD=1` skips it. Terminal paste into the CLI and terminal selection-copy
-work through your terminal emulator either way. Clipboard reads are not gated by `sbx`.
+It also turns `sbx` clipboard bridge access off (`clipboard.textCopy`, `clipboard.textPaste`, and
+`clipboard.imagePaste`) so sandbox processes cannot read or overwrite your host clipboard. A sandbox
+has no X or Wayland server, so the runtime supplies `wl-copy`, `wl-paste`, `xclip`, and `xsel` as
+shims that talk to the host bridge. The step runs only for settings `sbx` reports `true`, and
+prints `sbx settings set <key> true` to turn any of them back on; `AGENT_SBX_ALLOW_CLIPBOARD=1`
+skips it. Terminal paste into the CLI and terminal selection-copy work through your terminal emulator
+either way.
 
 `agent-sbx.sh` sets up each project's Junie home at the start of every run — the three read-only
 links and this project's host sessions — without prompting, so it works unattended and a session

@@ -659,7 +659,7 @@ High. `read_message` rejects duplicate JSON keys via `object_pairs_hook`, `forwa
 
 ### 35. Host browser (`BROWSER=xdg-open`) and clipboard (`clipboard.textCopy`) bridges — fixed
 
-Medium. `BROWSER=xdg-open` is removed from `antigravity-mixin/antigravity-mixin.dockerfile`, and `setup-agent-sbx.sh` disables `clipboard.textCopy` by default unless `AGENT_SBX_ALLOW_CLIPBOARD=1` (clipboard reads remain ungated in `sbx`).
+Medium. `BROWSER=xdg-open` is removed from `antigravity-mixin/antigravity-mixin.dockerfile`, and `setup-agent-sbx.sh` disables `clipboard.textCopy`, `clipboard.textPaste`, and `clipboard.imagePaste` by default unless `AGENT_SBX_ALLOW_CLIPBOARD=1`.
 
 ### 36. Optional `com.docker.sandbox/privileged@1` capability in `kit/kit.yaml` — fixed
 
