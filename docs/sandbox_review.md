@@ -716,7 +716,7 @@ Medium. `add_workspace_protection_mounts` now creates absent `.git/hooks` direct
 
 ### 44. Broad `~/.local/bin:ro` mount and OAuth `resourceHosts` scope — partially fixed
 
-Medium. `agent-sbx.sh` now mounts only the needed binaries (`~/.local/bin/junie` or `agy`, plus `uv` and `uvx` when `UV_ON=1`) instead of all of `~/.local/bin:ro`. `antigravity-mixin/antigravity-mixin.yaml` still includes `www.googleapis.com` in OAuth `resourceHosts`, bounded by the OAuth token's scopes.
+Medium. `agent-sbx.sh` now mounts only the needed binaries (`~/.local/bin/junie` or `agy`, plus `uv` and `uvx` when `UV_ON=1`) instead of all of `~/.local/bin:ro`. `antigravity-mixin/antigravity-mixin.yaml` keeps `www.googleapis.com` in `oauth.resourceHosts` because Antigravity OAuth authentication requires it (verified by testing), bounded by the OAuth token's scopes.
 
 ### 45. Symlink TOCTOU in `init_gemini_home` (`settings.json`) — fixed
 
