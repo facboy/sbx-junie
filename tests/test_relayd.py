@@ -951,7 +951,8 @@ class PathGateTest(unittest.TestCase):
         self.assert_refused(session, "file_path")
 
     def test_an_omitted_optional_path_is_forwarded(self):
-        session = self.session()
+        session = SpliceSession(("get_run_configurations",), str(self.project))
+        self.addCleanup(session.close)
         raw = session.send(path_call("get_run_configurations"))
         self.assertEqual(session.forwarded(), raw)
 
@@ -1733,7 +1734,6 @@ class SecurityHardeningTest(unittest.TestCase):
             "analyze_calls",
             "get_project_dependencies",
             "get_project_modules",
-            "get_run_configurations",
             "get_symbol_info",
             "search_file",
             "search_regex",
@@ -1742,6 +1742,7 @@ class SecurityHardeningTest(unittest.TestCase):
         }
         self.assertEqual(set(relayd.DEFAULT_ALLOW_TOOLS), expected)
         for removed in (
+            "get_run_configurations",
             "read_file", "create_new_file", "apply_patch", "list_directory_tree",
             "create_notebook", "edit_notebook", "read_notebook", "read_notebook_cell",
             "get_notebook_state", "git_status", "get_repositories", "get_changelists",
@@ -1899,3 +1900,123 @@ class SecurityHardeningTest(unittest.TestCase):
         relayd.serve(BrokenConn(), "", "", None, sem=sem)
         self.assertTrue(sem.acquire(blocking=False))
         sem.release()
+
+
+class SearchResponseFilterTest(unittest.TestCase):
+    """Host-side filtering of search tool responses against workspace symlinks."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = pathlib.Path(self.tmp.name)
+        self.project = base / "project"
+        self.project.mkdir()
+        (self.project / "src").mkdir()
+        (self.project / "src" / "main.py").write_text("ok\n")
+        self.outside = base / "outside"
+        self.outside.mkdir()
+        (self.outside / "secret.txt").write_text("secret\n")
+        (self.project / "escape").symlink_to(self.outside)
+
+    def _session(self):
+        session = SpliceSession(relayd.DEFAULT_ALLOW_TOOLS, str(self.project))
+        self.addCleanup(session.close)
+        return session
+
+    def test_search_text_regex_and_file_scrub_symlink_escapes(self):
+        for tool in ("search_text", "search_regex", "search_file"):
+            session = self._session()
+            session.send(json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool, "arguments": {"q": "secret"}},
+            }).encode())
+            session.forwarded()
+            session.reply({
+                "jsonrpc": "2.0", "id": 1,
+                "result": {
+                    "content": [{
+                        "type": "text",
+                        "text": json.dumps({
+                            "items": [
+                                {"filePath": "src/main.py", "startLine": 1},
+                                {"filePath": "escape/secret.txt", "startLine": 1},
+                            ],
+                        }),
+                    }],
+                },
+            })
+            reply = session.reply_to_client()
+            items = json.loads(reply["result"]["content"][0]["text"])["items"]
+            self.assertEqual([{"filePath": "src/main.py", "startLine": 1}], items)
+
+    def test_search_symbol_include_external_keeps_sdk_paths_but_scrubs_symlinks(self):
+        session = self._session()
+        session.send(json.dumps({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {
+                "name": "search_symbol",
+                "arguments": {"q": "Foo", "include_external": True},
+            },
+        }).encode())
+        session.forwarded()
+        session.reply({
+            "jsonrpc": "2.0", "id": 7,
+            "result": {
+                "content": [{
+                    "type": "text",
+                    "text": json.dumps({
+                        "items": [
+                            {"filePath": "src/main.py"},
+                            {"filePath": "/usr/lib/python3.14/json/__init__.py"},
+                            {"filePath": str(self.project / "escape" / "secret.txt")},
+                        ],
+                    }),
+                }],
+            },
+        })
+        reply = session.reply_to_client()
+        items = json.loads(reply["result"]["content"][0]["text"])["items"]
+        self.assertEqual(
+            [{"filePath": "src/main.py"}, {"filePath": "/usr/lib/python3.14/json/__init__.py"}],
+            items,
+        )
+
+    def test_unparseable_search_response_fails_closed(self):
+        session = self._session()
+        session.send(json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "search_text", "arguments": {"q": "secret"}},
+        }).encode())
+        session.forwarded()
+        session.reply({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"content": [{"type": "text", "text": "unstructured output"}]},
+        })
+        with self.assertRaises(EOFError):
+            session.reply_to_client()
+
+    def test_is_error_search_response_passes_through(self):
+        session = self._session()
+        session.send(json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "search_text", "arguments": {"q": "secret"}},
+        }).encode())
+        session.forwarded()
+        session.reply({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"isError": True, "content": [{"type": "text", "text": "invalid regex"}]},
+        })
+        reply = session.reply_to_client()
+        self.assertTrue(reply["result"]["isError"])
+
+    def test_windows_ide_backslash_symlink_escape_is_scrubbed(self):
+        self.assertTrue(relayd.search_item_escapes(
+            {"filePath": "escape\\secret.txt"},
+            str(self.project),
+            ide_project_path="\\\\wsl.localhost\\Ubuntu\\project",
+        ))
+        self.assertFalse(relayd.search_item_escapes(
+            {"filePath": "src\\main.py"},
+            str(self.project),
+            ide_project_path="\\\\wsl.localhost\\Ubuntu\\project",
+        ))

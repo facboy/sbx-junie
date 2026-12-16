@@ -183,13 +183,19 @@ DEFAULT_ALLOW_TOOLS = (
     "analyze_calls",
     "get_project_dependencies",
     "get_project_modules",
-    "get_run_configurations",
     "get_symbol_info",
     "search_file",
     "search_regex",
     "search_symbol",
     "search_text",
 )
+SEARCH_TOOLS = frozenset((
+    "search_file",
+    "search_regex",
+    "search_symbol",
+    "search_text",
+))
+PENDING_SEARCH_LIMIT = 1024
 # MCP JSON-RPC methods allowed on the MCP channel. Any other method (such as
 # `resources/read` or `prompts/get`) is refused before reaching the IDE.
 DEFAULT_ALLOW_MCP_METHODS = (
@@ -1875,6 +1881,120 @@ def scrub_payload(payload, allow):
     return changed
 
 
+def _search_item_path(item):
+    """Extract the file path from a search result item, or None if missing."""
+    if isinstance(item, str):
+        return item or None
+    if not isinstance(item, dict):
+        return None
+    for key in ("filePath", "path", "file_path", "file"):
+        value = item.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def search_item_escapes(item, root, ide_project_path=None, allow_external_abs=False):
+    """Return whether a search result item resolves outside `root`."""
+    raw_path = _search_item_path(item)
+    if raw_path is None:
+        return True
+    if ide_project_path and root and ide_project_path != root:
+        norm = raw_path.replace("\\", "/")
+        if len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":":
+            return not allow_external_abs
+        lower = norm.lower()
+        if lower.startswith("//wsl.localhost/") or lower.startswith("//wsl$/"):
+            base = ide_project_path.replace("\\", "/").rstrip("/")
+            base_lower = base.lower()
+            if lower == base_lower:
+                return False
+            if lower.startswith(base_lower + "/"):
+                rel = norm[len(base) + 1:].lstrip("/")
+                return escapes(rel, root) if rel else False
+            return not allow_external_abs
+        return escapes(norm, root)
+    if allow_external_abs and os.path.isabs(raw_path):
+        resolved_root = os.path.realpath(root)
+        norm_abs = os.path.abspath(raw_path)
+        if not (norm_abs == resolved_root or norm_abs.startswith(resolved_root + os.sep)):
+            return False
+    return escapes(raw_path, root)
+
+
+def _filter_search_items(items, root, ide_project_path=None, allow_external_abs=False):
+    kept = [item for item in items
+            if not search_item_escapes(item, root, ide_project_path=ide_project_path,
+                                       allow_external_abs=allow_external_abs)]
+    return kept, len(kept) != len(items)
+
+
+def scrub_search_result(result, root, ide_project_path=None, allow_external_abs=False):
+    """Scrub escaping hits from a search tool result; return `(changed, ok)`."""
+    if result.get("isError"):
+        return False, True
+    changed = False
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict) and "items" in structured:
+        items = structured.get("items")
+        if not isinstance(items, list):
+            return False, False
+        kept, item_changed = _filter_search_items(
+            items, root, ide_project_path=ide_project_path,
+            allow_external_abs=allow_external_abs)
+        if item_changed:
+            structured["items"] = kept
+            changed = True
+    content = result.get("content")
+    if content is None:
+        return changed, isinstance(structured, dict)
+    if not isinstance(content, list):
+        return False, False
+    for entry in content:
+        if not isinstance(entry, dict):
+            return False, False
+        text = entry.get("text")
+        if not isinstance(text, str):
+            continue
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return False, False
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("items"), list):
+            return False, False
+        kept, item_changed = _filter_search_items(
+            parsed["items"], root, ide_project_path=ide_project_path,
+            allow_external_abs=allow_external_abs)
+        if item_changed:
+            parsed["items"] = kept
+            entry["text"] = json.dumps(parsed, separators=(",", ":"))
+            changed = True
+    return changed, True
+
+
+def scrub_search_payload(payload, root, ide_project_path=None, search_ids=None):
+    """Scrub search tool results matching `search_ids`; return `(changed, ok)`."""
+    if not search_ids or root is None:
+        return False, True
+    members = payload if isinstance(payload, list) else [payload]
+    changed = False
+    for member in members:
+        if not isinstance(member, dict) or not isinstance(member.get("result"), dict):
+            continue
+        req_id = member.get("id")
+        if not isinstance(req_id, (str, int)) or req_id not in search_ids:
+            continue
+        _tool_name, allow_external_abs = search_ids.pop(req_id)
+        item_changed, ok = scrub_search_result(
+            member["result"], root, ide_project_path=ide_project_path,
+            allow_external_abs=allow_external_abs)
+        if not ok:
+            return False, False
+        if item_changed:
+            changed = True
+    return changed, True
+
+
 def rebuild_head(head, length):
     """A message head declaring `length` bytes, its framing replaced."""
     lines = head.split(b"\r\n")
@@ -1907,7 +2027,7 @@ def decode_chunked(raw):
         rest = rest[size + 2:]
 
 
-def filtered_response(head, body, allow):
+def filtered_response(head, body, allow, root=None, ide_project_path=None, search_ids=None):
     """The reply to send the client, or None when the filter cannot read it.
 
     A reply carrying no tool listing is returned as it came: a body with nothing
@@ -1936,7 +2056,15 @@ def filtered_response(head, body, allow):
         payload = json.loads(content)
     except ValueError:
         return None
-    if not scrub_payload(payload, allow):
+    changed = scrub_payload(payload, allow)
+    if root is not None and search_ids:
+        search_changed, ok = scrub_search_payload(
+            payload, root, ide_project_path=ide_project_path, search_ids=search_ids)
+        if not ok:
+            return None
+        if search_changed:
+            changed = True
+    if not changed:
         return head + body
     encoded = json.dumps(payload).encode()
     return rebuild_head(head, len(encoded)) + encoded
@@ -2237,6 +2365,8 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None,
     """
     client_conn, upstream_conn = HttpConnection(client), HttpConnection(upstream)
     write_lock = threading.Lock()
+    search_lock = threading.Lock()
+    search_ids = {}
     session = {"last": time.monotonic()}
     finished = threading.Event()
     # Refusals the client is owed while its stream's body is still in flight. A
@@ -2488,6 +2618,25 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None,
                     if forwarded_body != body or is_chunked(headers):
                         forwarded_head = rebuild_head(forwarded_head, len(forwarded_body))
                 forwarded_head = inject_header(forwarded_head, auth)
+                if methods is None and message is not None:
+                    members = message if isinstance(message, list) else [message]
+                    with search_lock:
+                        for member in members:
+                            if not isinstance(member, dict) or member.get("method") != "tools/call":
+                                continue
+                            params = member.get("params")
+                            if not isinstance(params, dict):
+                                continue
+                            tool_name = params.get("name")
+                            req_id = member.get("id")
+                            if tool_name in SEARCH_TOOLS and isinstance(req_id, (str, int)):
+                                arguments = params.get("arguments")
+                                allow_ext = (tool_name == "search_symbol"
+                                             and isinstance(arguments, dict)
+                                             and bool(arguments.get("include_external")))
+                                if len(search_ids) >= PENDING_SEARCH_LIMIT:
+                                    search_ids.pop(next(iter(search_ids)))
+                                search_ids[req_id] = (tool_name, allow_ext)
                 try:
                     upstream.sendall(forwarded_head + forwarded_body)
                 except OSError:
@@ -2603,7 +2752,10 @@ def splice_mcp(client, upstream, allow, root=None, methods=None, auth=None,
                 if allow is None:
                     reply = head + body
                 else:
-                    reply = filtered_response(head, body, allow)
+                    with search_lock:
+                        reply = filtered_response(
+                            head, body, allow, root=root,
+                            ide_project_path=ide_project_path, search_ids=search_ids)
                     if reply is None:
                         # The daemon cannot read this reply, so it cannot see the
                         # tools it names: answering the client closes the session

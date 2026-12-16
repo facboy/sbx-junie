@@ -702,9 +702,9 @@ High. `mount-approvals/<hash>.json` recorded only the canonical path (`landed`) 
 
 High. `framing_conflict` and `forward_requests` in `bin/jb-ide-relayd` did not restrict HTTP methods or request target paths, allowing bodyless requests (such as `GET` or `DELETE` to arbitrary paths) to reach the host IDE HTTP server with `auth` injected. `allowed_http_request` now enforces method and path allowlists (`POST /rpc` on RPC; `GET`/`POST`/`DELETE` on `/stream`, `/mcp`, `/sse`, `/message` on MCP), and empty-body RPC or `POST` requests are rejected with `400 Bad Request`.
 
-### 41. Host file disclosure via workspace symlinks in allowlisted search MCP tools — open
+### 41. Host file disclosure via workspace symlinks in allowlisted search MCP tools — fixed
 
-Medium. `DEFAULT_ALLOW_TOOLS` retains `search_text`, `search_regex`, `search_file`, `search_symbol`, and `get_run_configurations`. Calling search tools with `paths` omitted or `["."]` passes `refused_path`, while the host IDE may follow symlinks planted in the writable workspace during indexing or searching; `get_run_configurations` can also expose environment secrets in IDE run configs. Operators needing strict host-read isolation can narrow `allow_tools` in `relayd.toml`.
+Medium. `get_run_configurations` is removed from `DEFAULT_ALLOW_TOOLS`, and `bin/jb-ide-relayd` now filters `search_text`, `search_regex`, `search_file`, and `search_symbol` responses on the host by resolving each returned item's `filePath` with `os.path.realpath` and dropping entries outside the project root (failing closed on unparseable search replies).
 
 ### 42. Incomplete `private` blocklist in `agent-sbx.sh` — fixed
 
