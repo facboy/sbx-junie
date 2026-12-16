@@ -6,3 +6,17 @@ description: Shared host-tool linking and JetBrains IDE relay scripts staged und
 version: "1.0.0"
 
 provides: ["agent-sbx-common"]
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Docker Hub and GHCR hosts for Testcontainers image pulls.
+          - registry-1.docker.io
+          - auth.docker.io
+          - production.cloudflare.docker.com
+          - production.cloudfront.docker.com
+          - docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com
+          - ghcr.io
+          - pkg-containers.githubusercontent.com

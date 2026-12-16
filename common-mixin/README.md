@@ -4,6 +4,7 @@ A Sandbox Kit v3 (`schemaVersion: "3"`, `kind: mixin`) overlay that stages the s
 
 - `agent-init.sh` — links host `agy`, `junie`, `uv`, `fnm`/Node, and `pnpm` into `/home/agent/.local/bin/`, configures `.npmrc`, and links per-project `$GEMINI_HOME` / `$JUNIE_HOME` state.
 - `jb-ide-relay.sh` and `jb-ide-relay-endpoint.py` — bridge open host JetBrains IDEs and their built-in MCP servers into the sandbox.
+- `network-policy@1` — allows Docker Hub and GHCR container registry hosts for Testcontainers image pulls.
 
 ## Usage
 
