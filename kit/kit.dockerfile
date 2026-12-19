@@ -27,7 +27,7 @@ ARG BASE_IMAGE_DIGEST=""
 # a missing soname and this is what has to move. It also decides which distro the
 # host's bundle is built for -- the host cache has to be repopulated with the
 # release this pins.
-ARG PLAYWRIGHT_VERSION=1.66.0
+ARG PLAYWRIGHT_VERSION=1.66.1
 
 USER root
 
