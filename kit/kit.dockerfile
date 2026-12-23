@@ -96,7 +96,7 @@ RUN cat <<'EOF' > /usr/local/bin/start-rootless-docker && chmod 0755 /usr/local/
 #!/bin/sh
 export HOME="${HOME:-/home/agent}"
 export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
-runtime_dir="/tmp/agent-runtime"
+runtime_dir="${SBX_DOCKER_RUNTIME_DIR:-/tmp/agent-runtime}"
 export XDG_RUNTIME_DIR="${runtime_dir}"
 mkdir -p "${runtime_dir}" && chmod 0700 "${runtime_dir}"
 config_dir="${XDG_CONFIG_HOME:-${HOME}/.config}/docker"
@@ -110,9 +110,22 @@ if [ ! -f "${daemon_json}" ]; then
 	mkdir -p "${config_dir}"
 	printf '{\n  "features": {\n    "containerd-snapshotter": false\n  },\n  "storage-driver": "%s"\n}\n' "${storage_driver}" > "${daemon_json}"
 fi
-if [ ! -S "${runtime_dir}/docker.sock" ] && command -v dockerd-rootless.sh >/dev/null 2>&1; then
-	setsid -f dockerd-rootless.sh >"${runtime_dir}/dockerd.log" 2>&1
+command -v dockerd-rootless.sh >/dev/null 2>&1 || exit 0
+if command -v flock >/dev/null 2>&1; then
+	exec 9>"${runtime_dir}/start.lock"
+	flock -n 9 || exit 0
 fi
+if [ -S "${runtime_dir}/docker.sock" ] && command -v docker >/dev/null 2>&1 \
+	&& DOCKER_HOST="unix://${runtime_dir}/docker.sock" docker info >/dev/null 2>&1; then
+	exit 0
+fi
+rm -rf \
+	"${runtime_dir}/docker.sock" \
+	"${runtime_dir}/docker.pid" \
+	"${runtime_dir}/dockerd-rootless" \
+	"${runtime_dir}/docker" \
+	"${runtime_dir}/runc"
+setsid -f dockerd-rootless.sh </dev/null >"${runtime_dir}/dockerd.log" 2>&1
 EOF
 
 # Dispatcher entrypoint for host-mounted agent mixins: selects SBX_AGENT if set,

@@ -1,4 +1,5 @@
 """Tests for Sandbox Kit v3 mixins, shared scripts, and Antigravity relay sync."""
+import fcntl
 import json
 import os
 import pathlib
@@ -9,6 +10,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -452,7 +454,7 @@ class KitRootlessDockerTest(unittest.TestCase):
         self.assertIn("gpasswd -d agent docker", dockerfile)
         self.assertIn("DOCKER_HOST=", dockerfile)
         self.assertIn("/usr/local/bin/start-rootless-docker", dockerfile)
-        self.assertIn('runtime_dir="/tmp/agent-runtime"', dockerfile)
+        self.assertIn('runtime_dir="${SBX_DOCKER_RUNTIME_DIR:-/tmp/agent-runtime}"', dockerfile)
         self.assertIn('HOME="${HOME:-/home/agent}"', dockerfile)
         self.assertIn('LABEL com.docker.sandboxes.start-docker="false"', dockerfile)
 
@@ -491,7 +493,12 @@ class KitRootlessDockerTest(unittest.TestCase):
             home_dir = tmp / "home"
             home_dir.mkdir()
             config_home = tmp / "config"
-            base_env = {"HOME": str(home_dir), "XDG_CONFIG_HOME": str(config_home), "PATH": str(bindir)}
+            base_env = {
+                "HOME": str(home_dir),
+                "XDG_CONFIG_HOME": str(config_home),
+                "SBX_DOCKER_RUNTIME_DIR": str(tmp / "runtime"),
+                "PATH": str(bindir),
+            }
 
             # Without fuse-overlayfs on PATH, falls back to vfs.
             res = subprocess.run([str(script)], env=base_env, capture_output=True, text=True)
@@ -541,6 +548,108 @@ class KitRootlessDockerTest(unittest.TestCase):
                         text=True,
                     )
                     self.assertEqual(0, val.returncode, val.stdout + val.stderr)
+
+    def test_start_rootless_docker_recovers_stale_socket_and_serializes(self):
+        dockerfile = (ROOT / "kit" / "kit.dockerfile").read_text()
+        match = re.search(
+            r"RUN cat <<'EOF' > /usr/local/bin/start-rootless-docker[^\n]*\n(.*?)\nEOF\n",
+            dockerfile,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "start-rootless-docker heredoc not found")
+        script_body = match.group(1) + "\n"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            script = tmp / "start-rootless-docker"
+            script.write_text(script_body)
+            script.chmod(0o755)
+
+            bindir = tmp / "bin"
+            bindir.mkdir()
+            for tool in ("mkdir", "chmod", "rm", "setsid"):
+                tool_bin = shutil.which(tool)
+                self.assertIsNotNone(tool_bin)
+                (bindir / tool).symlink_to(tool_bin)
+            flock_bin = shutil.which("flock")
+            if flock_bin:
+                (bindir / "flock").symlink_to(flock_bin)
+
+            home_dir = tmp / "home"
+            home_dir.mkdir()
+            config_home = tmp / "config"
+            runtime_dir = tmp / "runtime"
+            runtime_dir.mkdir()
+            marker = tmp / "dockerd-started"
+
+            docker_stub = bindir / "docker"
+            docker_stub.write_text("#!/bin/sh\nexit 1\n")
+            docker_stub.chmod(0o755)
+
+            rootless_stub = bindir / "dockerd-rootless.sh"
+            rootless_stub.write_text(f"#!/bin/sh\n: > '{marker}'\n")
+            rootless_stub.chmod(0o755)
+
+            env = {
+                "HOME": str(home_dir),
+                "XDG_CONFIG_HOME": str(config_home),
+                "SBX_DOCKER_RUNTIME_DIR": str(runtime_dir),
+                "PATH": str(bindir),
+            }
+
+            # 1. Stale socket recovery: unbound AF_UNIX socket + stale pid/state.
+            sock_path = runtime_dir / "docker.sock"
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(str(sock_path))
+            sock.close()
+            self.assertTrue(sock_path.is_socket())
+            pid_path = runtime_dir / "docker.pid"
+            pid_path.write_text("99999\n")
+            rootless_state = runtime_dir / "dockerd-rootless"
+            rootless_state.mkdir()
+            (rootless_state / "lock").write_text("")
+
+            res = subprocess.run([str(script)], env=env, capture_output=True, text=True)
+            self.assertEqual(0, res.returncode, res.stderr)
+
+            deadline = time.monotonic() + 5.0
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(marker.is_file(), "dockerd-rootless.sh was not launched")
+            self.assertFalse(sock_path.exists())
+            self.assertFalse(pid_path.exists())
+            self.assertFalse(rootless_state.exists())
+
+            # 2. Live daemon no-op: docker info succeeds -> keeps files and skips launch.
+            marker.unlink()
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(str(sock_path))
+            sock.close()
+            pid_path.write_text("12345\n")
+            docker_stub.write_text("#!/bin/sh\nexit 0\n")
+
+            res = subprocess.run([str(script)], env=env, capture_output=True, text=True)
+            self.assertEqual(0, res.returncode, res.stderr)
+            time.sleep(0.2)
+            self.assertFalse(marker.exists(), "dockerd-rootless.sh launched despite live daemon")
+            self.assertTrue(sock_path.is_socket())
+            self.assertTrue(pid_path.is_file())
+
+            # 3. Lock serialization: held start.lock prevents concurrent launch.
+            if flock_bin:
+                docker_stub.write_text("#!/bin/sh\nexit 1\n")
+                lock_path = runtime_dir / "start.lock"
+                with lock_path.open("w") as lock_file:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    try:
+                        res = subprocess.run([str(script)], env=env, capture_output=True, text=True)
+                        self.assertEqual(0, res.returncode, res.stderr)
+                        time.sleep(0.2)
+                        self.assertFalse(
+                            marker.exists(), "dockerd-rootless.sh launched while lock was held"
+                        )
+                    finally:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     def test_mixins_start_rootless_docker(self):
         for rel in (
