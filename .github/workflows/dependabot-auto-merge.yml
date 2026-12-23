@@ -1,0 +1,67 @@
+name: Dependabot Auto-Merge
+
+on:
+  workflow_run:
+    workflows:
+      - Test
+    types:
+      - completed
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: dependabot-auto-merge
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/uv/python-minor-patch-')
+    steps:
+      - name: Merge Dependabot PR and trigger Test
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          prs_json="$(gh pr list \
+            --app dependabot \
+            --head "${HEAD_BRANCH}" \
+            --base main \
+            --state open \
+            --json number,headRefOid,files)"
+
+          pr_count="$(printf '%s' "${prs_json}" | jq 'length')"
+          if [[ "${pr_count}" -ne 1 ]]; then
+            echo "Expected 1 matching open Dependabot PR for ${HEAD_BRANCH}, found ${pr_count}; skipping."
+            exit 0
+          fi
+
+          pr_number="$(printf '%s' "${prs_json}" | jq -r '.[0].number')"
+          pr_head_sha="$(printf '%s' "${prs_json}" | jq -r '.[0].headRefOid')"
+
+          if [[ "${pr_head_sha}" != "${HEAD_SHA}" ]]; then
+            echo "PR #${pr_number} head SHA ${pr_head_sha} does not match tested SHA ${HEAD_SHA}; skipping."
+            exit 0
+          fi
+
+          if printf '%s' "${prs_json}" | jq -e '[.[0].files[].path | select(startswith(".github/"))] | length > 0' > /dev/null; then
+            echo "PR #${pr_number} modifies files under .github/; skipping."
+            exit 0
+          fi
+
+          gh pr merge "${pr_number}" --squash --delete-branch --match-head-commit "${HEAD_SHA}"
+          # PR merges via GITHUB_TOKEN do not trigger on: push workflows.
+          gh workflow run test.yml --ref main
